@@ -46,19 +46,25 @@ func firefoxCandidates() []string {
 	return nil
 }
 
+// Chromium is probed before Google Chrome: the seat must be a DISTINCT app
+// from the human's daily browser — both being the same bundle means OS app
+// activation (dock/open -a/Spotlight) hands the human the agent's window and
+// their profiles "disappear" (#10044/#10045). A Chromium install is near-always
+// deliberate, so when both exist it is the seat; Chrome remains the fallback
+// when it is the only member installed, and EIGHT_ENGINE names any member.
 func chromeCandidates() []string {
 	switch runtime.GOOS {
 	case "darwin":
 		return []string{
-			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 		}
 	case "linux":
 		return []string{
-			"/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
-			"/usr/bin/chrome", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser",
+			"/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium",
+			"/usr/bin/google-chrome", "/usr/bin/chrome", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser",
 		}
 	}
 	return nil
@@ -67,7 +73,7 @@ func chromeCandidates() []string {
 // lookChrome — DISCOVER a chrome-family browser (never inscribe a path): PATH
 // first (any of the common names), then the OS's standard install locations.
 func lookChrome() string {
-	for _, n := range []string{"google-chrome", "chromium", "chromium-browser", "chrome", "microsoft-edge", "brave-browser", "brave"} {
+	for _, n := range []string{"chromium", "chromium-browser", "google-chrome", "chrome", "microsoft-edge", "brave-browser", "brave"} {
 		if p := look(n); p != "" {
 			return p
 		}
@@ -123,11 +129,11 @@ func discoverSubstrate() substrate {
 	}
 	s.Chrome = lookChrome()
 	// Honor an explicit chrome-family member: discovery returns the first
-	// installed (Chrome is probed before Chromium), so an operator who asks for
-	// EIGHT_ENGINE=chromium (or edge/brave) would otherwise still get Chrome. A
+	// installed (Chromium is probed before Chrome), so an operator who asks for
+	// EIGHT_ENGINE=chrome (or edge/brave) would otherwise still get Chromium. A
 	// named member overrides the first-installed default; the engine FAMILY stays
 	// "chrome" (CDP is uniform), only the binary changes.
-	if eng := os.Getenv("EIGHT_ENGINE"); eng != "" && eng != "firefox" && eng != "chrome" {
+	if eng := os.Getenv("EIGHT_ENGINE"); eng != "" && eng != "firefox" {
 		if b := lookChromeMember(eng); b != "" {
 			s.Chrome = b
 		}
