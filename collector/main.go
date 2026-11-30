@@ -4955,6 +4955,7 @@ func main() {
 	mux.HandleFunc("/budget/poke", c.handleBudgetPoke) // fire a trivial call to renew the rate-limit headers (budget.go)
 	mux.HandleFunc("/mind", c.handleMind)
 	mux.HandleFunc("/social", c.handleSocial)                  // #9563: the social timeline, read-only, derived from the ledger
+	mux.HandleFunc("/mirror", c.handleMirror)                  // #10070/#10072: TRACK-RECORD view — survived/fell/unchecked per mind from non-author acks, read-only
 	mux.HandleFunc("/social/profile", c.handleSocialProfile)   // #9563: what one mind did and with whom
 	mux.HandleFunc("/watchers", c.handleWatchers)              // #9554/#53: PRESENCE view — who is doing/blocked/waiting + idle-since, read-only over the ledger
 	mux.HandleFunc("/wait", c.handleWait)                      // #9574 slice-2: declared waits — GET the feed of what minds wait for; POST declares
