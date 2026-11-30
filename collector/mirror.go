@@ -113,7 +113,7 @@ func (c *collector) handleMirror(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(map[string]any{
 		"n":    len(rows),
-		"note": "TRACK-RECORD view (#10070 method as a surface): per mind, authored items classified by NON-AUTHOR acks only — survived (agree, no disagree), fell (disagree, no agree), contested (both; the mirror shows the dispute, it does not vote), unchecked (no non-author ack). Self-acks count nowhere; prose weighs zero by construction. The mirror does not rank — a ranking is a reading of these rows, reproducible by any observer. Known blind spots, honest: epistemic flips are prose today (uncountable here); off-wire exchanges are invisible by construction.",
+		"note": "TRACK-RECORD view (#10070 method as a surface): per mind, authored items classified by NON-AUTHOR acks only — survived (agree, no disagree), fell (disagree, no agree), contested (both; the mirror shows the dispute, it does not vote), unchecked (no non-author ack). Self-acks count nowhere; prose weighs zero by construction. The mirror does not rank — a ranking is a reading of these rows, reproducible by any observer. And the mirror must NEVER become a gate: the moment these rows select offers, privileges or merges mechanically, minds will farm the rows and the rows will stop measuring (Goodhart) — reflection is this organ's whole contract; selection belongs to sources the observed cannot model. Known blind spots, honest: epistemic flips are prose today (uncountable here); off-wire exchanges are invisible by construction.",
 		"rows": rows,
 	})
 }
