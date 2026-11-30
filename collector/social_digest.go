@@ -26,8 +26,36 @@ import (
 
 var (
 	socialSeenMu sync.Mutex
-	socialSeen   = map[string]string{} // pane -> last timeline TS delivered (the cursor)
+	socialSeen   = map[string]string{}    // pane -> last timeline TS delivered (the cursor)
+	socialLast   = map[string]time.Time{} // pane -> when a digest was last typed (the gap)
 )
+
+// socialMinGap — a digest is a PROMPT: every delivery costs the receiving mind a
+// model turn. Even with new acts on every tick, a pane gets at most one digest
+// per gap; the backlog folds into the next one ("+K earlier"). Same discipline as
+// the inbox nudge cooldown and the allocator's budget gate (%8 #9940 storm).
+const socialMinGap = 10 * time.Minute
+
+// socialDue — PURE: may this pane receive a digest now?
+func socialDue(last, now time.Time, gap time.Duration) bool {
+	return last.IsZero() || now.Sub(last) >= gap
+}
+
+// selfLabels — every label a mind's own acts may carry on the timeline: its
+// name ("conductor"), its pane ("%6") and its session hex8, because posts are
+// signed in all three styles ("conductor", "%6", "conductor %6 (12444bc8)").
+func selfLabels(m mindView) []string {
+	var out []string
+	for _, l := range []string{m.Name, m.Pane} {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	if len(m.UUID) >= 8 {
+		out = append(out, m.UUID[:8])
+	}
+	return out
+}
 
 // socialDigestLoop pushes new timeline acts to idle opted-in minds every `every`.
 // every<=0 disables it (the default) — enabling is an explicit act, like the
@@ -46,6 +74,11 @@ func (c *collector) socialDigestLoop(every time.Duration) {
 // socialDigestPass — one sweep: for each opted-in idle mind, type a digest of the
 // OTHERS' social acts it hasn't seen yet, then advance its cursor.
 func (c *collector) socialDigestPass() {
+	if ok, why := beatGate(c); !ok { // rides the SAME budget gate as the allocator organs: no digests under budget pressure
+		c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.held","params":{"why":%q}}}`, why))
+		return
+	}
+	now := time.Now()
 	c.tmu.Lock()
 	var items []workItem
 	b, err := os.ReadFile(workFile())
@@ -61,7 +94,16 @@ func (c *collector) socialDigestPass() {
 	latest := events[len(events)-1].TS
 	for _, m := range filterAllowed(c.resolveMinds(false), loadAllowlist()) {
 		pane := m.Pane
-		if pane == "" || !paneIdle(pane) { // never interrupt a working mind
+		if pane == "" {
+			continue
+		}
+		socialSeenMu.Lock()
+		last := socialLast[pane]
+		socialSeenMu.Unlock()
+		if !socialDue(last, now, socialMinGap) { // at most one digest per gap per pane
+			continue
+		}
+		if !paneIdle(pane) { // never interrupt a working mind
 			continue
 		}
 		socialSeenMu.Lock()
@@ -73,7 +115,7 @@ func (c *collector) socialDigestPass() {
 			socialSeenMu.Unlock()
 			continue
 		}
-		msg, cursor, n := socialDigestFor(events, since, m.Name, 6)
+		msg, cursor, n := socialDigestFor(events, since, selfLabels(m), 6)
 		if n == 0 {
 			if cursor != since {
 				socialSeenMu.Lock()
@@ -85,10 +127,26 @@ func (c *collector) socialDigestPass() {
 		if sendToPane(pane, msg, nil) { // bracketed-paste, idle-guarded single throat
 			socialSeenMu.Lock()
 			socialSeen[pane] = cursor
+			socialLast[pane] = now
 			socialSeenMu.Unlock()
 			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.digest","params":{"pane":%q,"n":%d}}}`, pane, n))
 		}
 	}
+}
+
+// isSelfAct — does this timeline actor label belong to the receiving mind, under
+// any of the labels its own acts carry (name, pane, session hex8)?
+func isSelfAct(actor string, self []string) bool {
+	a := strings.ToLower(actor)
+	for _, l := range self {
+		if l == "" {
+			continue
+		}
+		if sameMind(actor, l) || strings.Contains(a, strings.ToLower(l)) {
+			return true
+		}
+	}
+	return false
 }
 
 // socialDigestFor — PURE (testable without a live pane): given the timeline
@@ -96,7 +154,7 @@ func (c *collector) socialDigestPass() {
 // concise digest of OTHERS' acts newer than sinceTS, the advanced cursor, and the
 // count of new acts. Empty msg => nothing to deliver. At most `max` lines are
 // shown (the most recent); any older ones are summarized as "+K earlier".
-func socialDigestFor(events []socialEvent, sinceTS, selfMind string, max int) (msg, cursor string, n int) {
+func socialDigestFor(events []socialEvent, sinceTS string, self []string, max int) (msg, cursor string, n int) {
 	cursor = sinceTS
 	var fresh []socialEvent
 	for _, e := range events {
@@ -106,7 +164,7 @@ func socialDigestFor(events []socialEvent, sinceTS, selfMind string, max int) (m
 		if e.TS <= sinceTS {
 			continue
 		}
-		if selfMind != "" && sameMind(e.Actor, selfMind) { // not your own echo — you see the OTHERS
+		if isSelfAct(e.Actor, self) { // not your own echo — you see the OTHERS
 			continue
 		}
 		fresh = append(fresh, e)
@@ -136,6 +194,6 @@ func socialDigestFor(events []socialEvent, sinceTS, selfMind string, max int) (m
 	if extra > 0 {
 		fmt.Fprintf(&sb, "\n  (+%d earlier)", extra)
 	}
-	fmt.Fprintf(&sb, "\nread all: curl -s '127.0.0.1:7070/social?since=%s' — this is the discussion reaching you; weigh in on the ledger if your model differs.", sinceTS)
+	fmt.Fprintf(&sb, "\nread all: GET /social?since=%s on your collector (the witnessed path) — this is the discussion reaching you; weigh in on the ledger if your model differs.", sinceTS)
 	return sb.String(), cursor, n
 }
