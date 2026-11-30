@@ -39,7 +39,7 @@ import (
 //   - a peer advertises its posture in its heartbeat (extra.drive = drive |
 //     view | off, from EIGHT_PEER_DRIVE on that host). drive = pixels + input,
 //     view = pixels only, off = nothing. An older build advertises nothing and
-//     is the status quo (its :7070 already answers anyone who can reach it).
+//     is treated like view: SEEN, never DRIVEN — being driven is opt-in (#9968).
 //   - a hop stamps X-8-Via with this host's name; a request that already passed
 //     through us is refused (508) so two peers bridging each other cannot loop.
 //
@@ -62,8 +62,10 @@ var viaPaths = map[string]bool{
 // viaInput — paths that MOVE the remote surface (need posture "drive").
 var viaInput = map[string]bool{"act": true, "run": true}
 
-// peerDriveModeEnv — this host's advertised posture. Unset/unknown -> "drive",
-// the status quo; the operator restricts with EIGHT_PEER_DRIVE=view|off.
+// peerDriveModeEnv — this host's advertised posture. Unset/unknown -> "drive"
+// on THIS build (it advertises explicitly, so peers may drive it); the operator
+// restricts with EIGHT_PEER_DRIVE=view|off. A host that advertises nothing at
+// all (older build) is never driven — see viaAllowed.
 func peerDriveModeEnv() string {
 	switch m := strings.ToLower(strings.TrimSpace(os.Getenv(peerDriveEnv))); m {
 	case "view", "off", "drive":
@@ -99,9 +101,21 @@ func viaAllowed(to, mode string) (bool, string) {
 	switch mode {
 	case "off":
 		return false, "peer advertises drive=off: nothing crosses"
+	case "drive":
+		return true, ""
 	case "view":
 		if viaInput[p] {
 			return false, "peer advertises drive=view: pixels cross, input does not"
+		}
+	default:
+		// FAIL-CLOSED on input (#9968, sibling-1 #9981/#10002): a peer that never
+		// said drive=drive — an older build, a fresh install that never set
+		// EIGHT_PEER_DRIVE, or a garbage value — may be SEEN but not DRIVEN or
+		// /run-injected through this hop. Being driven is opt-IN at the peer's end;
+		// the proxy extends reach across hops, so "its :7070 already answers" is
+		// not a reason to drive it from here.
+		if viaInput[p] {
+			return false, "peer has not advertised drive=drive: pixels cross, input does not (set EIGHT_PEER_DRIVE=drive on the peer)"
 		}
 	}
 	return true, ""

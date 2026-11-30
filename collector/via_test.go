@@ -72,10 +72,18 @@ func TestViaAllowlistAndPosture(t *testing.T) {
 		}
 	}
 	if ok, _ := viaAllowed("/shot", "unadvertised"); !ok {
-		t.Fatal("an older peer (unadvertised) is the status quo: pixels cross")
+		t.Fatal("an older peer (unadvertised) may be SEEN: pixels cross")
 	}
-	if ok, _ := viaAllowed("/act", "unadvertised"); !ok {
-		t.Fatal("an older peer (unadvertised) is the status quo: input crosses")
+	for _, in := range []string{"/act", "/run"} { // FAIL-CLOSED: being driven is opt-in (#9968)
+		if ok, _ := viaAllowed(in, "unadvertised"); ok {
+			t.Fatalf("an older peer (unadvertised) must NOT be driven: %s", in)
+		}
+		if ok, _ := viaAllowed(in, "garbage"); ok {
+			t.Fatalf("an unknown posture must NOT be driven: %s", in)
+		}
+		if ok, _ := viaAllowed(in, "drive"); !ok {
+			t.Fatalf("an explicit drive peer may be driven: %s", in)
+		}
 	}
 	if ok, _ := viaAllowed("/shot", "view"); !ok {
 		t.Fatal("view must let pixels cross")
@@ -197,6 +205,17 @@ func TestViaRefusals(t *testing.T) {
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("%s must not cross a host boundary: %d %s", to, rr.Code, rr.Body.String())
 		}
+	}
+	withViaPeer(t, "older", fake.URL, `{"build":"abc"}`) // advertises no posture
+	rr = httptest.NewRecorder()
+	c.handleVia(rr, httptest.NewRequest(http.MethodPost, "/via?peer=older&to=/run&session=tmux", strings.NewReader(`{"method":"x"}`)))
+	if rr.Code != http.StatusForbidden || rr.Header().Get("X-8-Peer-Drive") != "unadvertised" {
+		t.Fatalf("unadvertised peer must refuse input (fail-closed): %d %s", rr.Code, rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	c.handleVia(rr, httptest.NewRequest(http.MethodGet, "/via?peer=older&to=/shot&session=chrome", nil))
+	if rr.Code != 200 {
+		t.Fatalf("unadvertised peer may still be seen: %d", rr.Code)
 	}
 	withViaPeer(t, "dark", fake.URL, `{"drive":"off"}`)
 	rr = httptest.NewRecorder()
