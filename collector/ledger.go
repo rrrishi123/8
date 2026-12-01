@@ -181,6 +181,43 @@ func ackKey(by string) string {
 	return s
 }
 
+// tallyVotes — PURE: count DISTINCT minds, latest verdict per mind. Acks are
+// appended in time order, so within a sameMind group the last entry is the
+// standing vote. Historical ledgers hold phantom entries minted by uuid-less
+// spellings before the sameMind replace existed (#10089): they collapse here
+// instead of voting — a gate must never count the same mind twice, in either
+// column (#9713).
+func tallyVotes(acks []ack) (agrees, disagrees int) {
+	type vote struct {
+		by, verdict string
+	}
+	var votes []vote
+	for _, a := range acks {
+		matched := false
+		for v := range votes {
+			if sameMind(votes[v].by, a.By) {
+				votes[v].verdict = a.Verdict
+				if len(a.By) > len(votes[v].by) {
+					votes[v].by = a.By // keep the richest spelling as the group's representative
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			votes = append(votes, vote{a.By, a.Verdict})
+		}
+	}
+	for _, v := range votes {
+		if v.verdict == "disagree" {
+			disagrees++
+		} else {
+			agrees++
+		}
+	}
+	return
+}
+
 // reservedActorPrefixes are namespaces the collector mints for its OWN voice and
 // no caller may claim: consensus: (self-close / disagree-hold, this file ~1045),
 // allocator: (reroute, allocator.go), auto: (playlist, this file ~669). Those
@@ -1088,25 +1125,22 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				replaced := false // one mind, one vote — latest verdict wins, keyed on STABLE identity (%8 #9713) not the raw signature
-				k := ackKey(who)
 				for j := range items[i].Acks {
-					if ackKey(items[i].Acks[j].By) == k {
+					// sameMind, not bare ackKey equality: a uuid-less spelling
+					// ("higgs %9") keys to its pane token and would mint a second
+					// voter next to "%9 (1255da01…)" — #10089, live on gate #9812.
+					// Flip EVERY matching entry so phantom duplicates left by
+					// earlier builds converge on the latest verdict instead of
+					// outvoting it.
+					if sameMind(items[i].Acks[j].By, who) {
 						items[i].Acks[j].Verdict, items[i].Acks[j].TS = verdict, now
 						replaced = true
-						break
 					}
 				}
 				if !replaced {
 					items[i].Acks = append(items[i].Acks, ack{By: who, Verdict: verdict, TS: now})
 				}
-				agrees, disagrees := 0, 0
-				for _, a := range items[i].Acks {
-					if a.Verdict == "disagree" {
-						disagrees++
-					} else {
-						agrees++
-					}
-				}
+				agrees, disagrees := tallyVotes(items[i].Acks)
 				ackID = items[i].ID
 				c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.ack","params":{"id":%d,"by":%q,"verdict":%q,"agrees":%d,"disagrees":%d,"need":%d}}}`, p.ID, who, verdict, agrees, disagrees, items[i].Need))
 				switch {
