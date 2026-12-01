@@ -5005,7 +5005,8 @@ func main() {
 		log.Printf("peer join: %s -> %s (every 30s)", peerJoin.host, peerJoin.endpoint)
 		go c.peerJoinLoop(ctx, peerJoin, 30*time.Second)
 	}
-	c.witnessReborn(*listen) // a witness witnesses its own discontinuity: mark this (re)birth on the durable ledger so a restart is SEEN, not inferred
+	c.witnessReborn(*listen)           // a witness witnesses its own discontinuity: mark this (re)birth on the durable ledger so a restart is SEEN, not inferred
+	go c.watchOrgans(30 * time.Second) // #10079: feel the organs — TCP-probe brokers, inscribe transitions only; sensor, never actuator
 	go codexBudgetLoop(ctx, time.Minute)
 	log.Fatal(http.Serve(ln, handler))
 }
