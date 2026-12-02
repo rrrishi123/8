@@ -4756,7 +4756,7 @@ func main() {
 	webDir := flag.String("web-dir", os.Getenv("EIGHT_WEB_DIR"), "optional built cockpit directory to serve at / on the collector's port")
 	flag.BoolVar(&requireKey, "require-key", os.Getenv("EIGHT_REQUIRE_KEY") == "1", "keys.go: count only key-grounded acks toward consensus gates (default off = advisory: grounded is surfaced, not enforced)")
 	flag.Parse()
-	keys.load() // keys.go: minted keys survive a rebirth (#57) via ~/.8/keys.json (0600)
+	keys.load() // keys.go: minted keys survive a rebirth (#57) via ~/.8/actor-keys.json (0600)
 	peerJoin, err := peerJoinFromEnv()
 	if err != nil {
 		log.Fatal(err)

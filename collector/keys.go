@@ -67,7 +67,9 @@ type keyring struct {
 
 var keys = &keyring{now: time.Now, file: keysFile}
 
-func keysFile() string { return os.ExpandEnv("$HOME/.8/keys.json") }
+// actor-keys.json, not keys.json: a four-system actor key must never share a name or a
+// directory with a provider credential, so neither is mistaken for the other.
+func keysFile() string { return os.ExpandEnv("$HOME/.8/actor-keys.json") }
 
 // keyIDOf — the public handle of a key: sha256 hex, first 16 (64 bits; the
 // disclosure archive is forever, 32 bits was thin — #10185 A3). Stored on acks;
