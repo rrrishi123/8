@@ -28,7 +28,7 @@ ARMS=(8 http-mcp pilot adapters)
 gh_repo() { echo "rrrishi123/$1"; }
 
 # --- consensus gate (grounded; the organ self-closed the proposal or it did not) ---
-gate=$(curl -s "$COLLECTOR/work" | PROP="$PROP" python3 -c '
+gate=$(curl -s -H "X-8-Actor: cut-release.sh ${EIGHT_ACTOR:-$USER}" "$COLLECTOR/work" | PROP="$PROP" python3 -I -c '
 import sys,json,os,re
 w=json.load(sys.stdin)["work"]; pid=int(os.environ["PROP"])
 it=next((x for x in w if x.get("id")==pid),None)
@@ -73,6 +73,12 @@ if [[ "$gate" != GREEN* ]]; then
   exit 1
 fi
 
+# --- release-gate T0 precondition (%7 #10264 path item 1): the read-only gate that already exists on
+#     next asserts the tag is absent on every arm and the lockstep literals read $VER. RED there = no cut. ---
+GATE_SH="$(cd "$(dirname "$0")" && pwd)/release-gate.sh"
+[ -x "$GATE_SH" ] || { echo "  ABORT: $GATE_SH missing — the pre-cut gate is the precondition, not optional"; exit 2; }
+ROOT="$REPO_ROOT" "$GATE_SH" "$VER" --pre || { echo "  ABORT: release-gate.sh $VER --pre is RED"; exit 2; }
+
 # --- grounded pre-cut safety across all arms (before touching anything) ---
 echo "── pre-cut safety (all arms must pass before any push) ──"
 for arm in "${ARMS[@]}"; do
@@ -103,10 +109,12 @@ echo "── EXECUTING cut $VER (consensus #$PROP GREEN) ──"
 for arm in "${ARMS[@]}"; do
   cd "$REPO_ROOT/$arm"; sha=$(git rev-parse origin/next)
   echo "  [$arm] FF main -> $sha"; git push origin "origin/next:refs/heads/main" 2>&1 | tail -1
-  echo "  [$arm] tag $VER";        git tag "$VER" "$sha" && git push origin "$VER" 2>&1 | tail -1
+  # tags by REFSPEC: no local tag is created in the shared checkout, so a stale local tag from an
+  # earlier aborted run cannot fail `git tag` under set -e and leave the lockstep half-cut (%8 #10271 fix 3)
+  echo "  [$arm] tag $VER";        git push origin "$sha:refs/tags/$VER" 2>&1 | tail -1
   if [ "$arm" = "8" ]; then
     # nested go-module tag so `go install .../collector@$VER` resolves (the v0.0.4 break)
-    echo "  [$arm] nested tag collector/$VER"; git tag "collector/$VER" "$sha" && git push origin "collector/$VER" 2>&1 | tail -1
+    echo "  [$arm] nested tag collector/$VER"; git push origin "$sha:refs/tags/collector/$VER" 2>&1 | tail -1
   fi
   echo "  [$arm] release";         gh release create "$VER" --repo "$(gh_repo "$arm")" --target "$sha" --title "$VER" --notes "four-system $VER — lockstep cut, consensus #$PROP" 2>&1 | tail -1
 done
