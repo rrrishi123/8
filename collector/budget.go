@@ -267,15 +267,31 @@ func (c *collector) handleBudget(w http.ResponseWriter, r *http.Request) {
 		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
 }
 
+// ensureStreamDir — the tap log directory, 0700. MkdirAll alone never tightens
+// a directory that already exists, so a legacy 0755 ~/.8/stream (the state
+// #10250 found on this host) stays world-readable forever without the Chmod.
+func ensureStreamDir() string {
+	dir := os.ExpandEnv("$HOME/.8/stream")
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.Chmod(dir, 0o700)
+	return dir
+}
+
 // tapJS — installed inside an inspected pane: logs every API request (headers
-// redacted, body verbatim) and its response headers to ~/.8/stream/<pid>.req.jsonl,
-// and tees SSE bodies to <pid>.sse. Idempotent.
+// redacted, body scrubbed of provider-key shapes) and its response headers to
+// ~/.8/stream/<pid>.req.jsonl, and tees SSE bodies to <pid>.sse. Idempotent.
+// The body scrub exists because headers were redacted but bodies were not
+// (#10250): once a secret enters a pane's conversation, every later request
+// BODY carries it, and the tap wrote each copy to disk. A witness that logs
+// bodies must be blind to key shapes — what must be witnessed must never be
+// secret. The pattern must stay in sync with TestTapScrubPattern.
 const tapJS = `(() => {
   if (globalThis.__tap) return 'already:' + globalThis.__tap.req;
   const home = process.env.HOME, pid = process.pid;
   const T = { req: home + '/.8/stream/' + pid + '.req.jsonl', sse: home + '/.8/stream/' + pid + '.sse', n: 0, err: '' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
   const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
+  const scrub = (s) => s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>');
   const orig = globalThis.fetch;
   globalThis.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
@@ -283,7 +299,7 @@ const tapJS = `(() => {
     let rec = null;
     if (api) { T.n++; rec = { seq: T.n, ts: new Date().toISOString(), url, method: (init && init.method) || 'GET' };
       try { rec.headers = redact(new Headers((init && init.headers) || {})); } catch (e) { rec.headers_err = String(e); }
-      try { const b = init && init.body; rec.body = typeof b === 'string' ? b : b ? '<' + (b.constructor && b.constructor.name) + '>' : ''; } catch (e) { rec.body_err = String(e); } }
+      try { const b = init && init.body; rec.body = typeof b === 'string' ? scrub(b) : b ? '<' + (b.constructor && b.constructor.name) + '>' : ''; } catch (e) { rec.body_err = String(e); } }
     const t0 = Date.now();
     const res = await orig.call(this, input, init);
     if (!rec) return res;
@@ -317,7 +333,7 @@ func (c *collector) handlePaneTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"no inspector for that pane — launch it with BUN_INSPECT=ws://127.0.0.1:<port>/dbg"}`, 404)
 		return
 	}
-	os.MkdirAll(os.ExpandEnv("$HOME/.8/stream"), 0o755)
+	ensureStreamDir()
 	res, err := wsEval(wsurl, tapJS)
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": err.Error()})
@@ -453,7 +469,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 	}
 	cmd.Env = append(envWithout(os.Environ(), "BUN_INSPECT"), "BUN_INSPECT="+wsurl+"?wait=1")
 	cmd.Stdin = devNull()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8/stream"), 0o755)
+	ensureStreamDir()
 	if err := cmd.Start(); err != nil {
 		return nil, wsurl, err
 	}
