@@ -15,7 +15,7 @@ package main
 //             The ledger stores {grounded, key_id} on the ack: grounded when the
 //             key is live AND bound to the same mind the by-string names.
 //   DISCLOSE  once a key expires the collector PUBLISHES it (GET /keys?expired=1).
-//             Anyone — a sibling, Seer, a human — recomputes key_id = sha256(key)[:8]
+//             Anyone — a sibling, Seer, a human — recomputes key_id = sha256(key) hex, first 16 chars
 //             and matches it to past acks: proof the signer held the key in its
 //             window, while nobody can mint new acks with it. Secret while it
 //             authorizes, public once it only attests (delayed-disclosure, the
@@ -226,7 +226,7 @@ func (c *collector) handleKeys(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("expired") == "1" {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"expired": keys.disclosed(),
-			"note":    "DISCLOSED keys: expired, so they attest and no longer authorize. key_id = sha256(key)[:8]; match it to acks' key_id to verify who signed in which window.",
+			"note":    "DISCLOSED keys: expired, so they attest and no longer authorize. key_id = sha256(key) hex, first 16 chars; match it to acks' key_id to verify who signed in which window.",
 		})
 		return
 	}
