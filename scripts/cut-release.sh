@@ -50,7 +50,7 @@ acks=it.get("acks") or it.get("Acks") or []
 # close #59 fixed, went GREEN with one identifier per spelling): a mind is the UNION of every
 # identifier its spellings carry — every 8-hex run AND every %N token — unified with union-find
 # (the collector sameMind semantics), latest verdict per root. "%12" and "%12 (7261eb6b-…)" are
-# one mind, so 9812's six entries count as the four minds they were. Residual, stated: a
+# one mind, so the six entries of 9812 count as the four minds they were. Residual, stated: a
 # spelling with NO id token at all stays its own root, which is why math_ok is ANDed with
 # flip_ok (the organ owns the pane->uuid map) and never trusted alone.
 parent={}
