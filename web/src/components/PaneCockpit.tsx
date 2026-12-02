@@ -23,7 +23,8 @@ export function PaneCockpit({ cardKey }: { cardKey?: string } = {}) {
   const [img, setImg] = useState<{ name: string; size: number; type: string; b64: string; url: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const IMG_MAX = 8 * 1024 * 1024;
-  const IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  // webp deferred to match the hub's validateImage (no dimension cap for webp yet, #10230 seam check)
+  const IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
   const attach = (f: File | null | undefined) => {
     if (!f) return;
     if (!IMG_TYPES.includes(f.type)) { setErr(`not an image the hub accepts (${f.type || 'unknown'}): png, jpeg, gif, webp`); return; }
