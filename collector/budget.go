@@ -267,15 +267,42 @@ func (c *collector) handleBudget(w http.ResponseWriter, r *http.Request) {
 		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
 }
 
+// ensureStreamDir — ~/.8/stream holds every tapped API request BODY (the full
+// prompt a pane sends, verbatim). It was 0755 and anything a pane had read —
+// a provider credential pasted into a conversation included — sat world-readable
+// next to the ledger (%8 #10250). Create it private, and tighten a pre-existing
+// dir: MkdirAll leaves an existing mode alone.
+func ensureStreamDir() string {
+	dir := os.ExpandEnv("$HOME/.8/stream")
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.Chmod(dir, 0o700)
+	return dir
+}
+
+// tapScrubJS — the redaction core of tapJS, kept separate so a test can run it
+// under node without Bun.file. Two layers, both fail toward redaction:
+//  1. shape: any provider-key-shaped token (sk-ant-<prov>-<long tail>) anywhere
+//     in a body is replaced, whether or not it ever travelled as a header;
+//  2. echo: every header value that redact() hid (key/auth/token/cookie, 16+
+//     chars, Bearer stripped) is also removed wherever it appears in a body.
+//
+// Residual: a secret split across two SSE chunks survives the per-chunk scrub.
+const tapScrubJS = `
+  const SECRET_MIN = 16, secrets = new Set();
+  const shape = /sk-ant-[a-z0-9]{2,8}-[A-Za-z0-9_-]{40,}/g;
+  const redact = (h) => { const o = {}; for (const [k, v] of h) { if (/key|auth|token|cookie/i.test(k)) { const sv = String(v).replace(/^Bearer\s+/i, ''); if (sv.length >= SECRET_MIN) secrets.add(sv); o[k] = '<redacted ' + String(v).length + ' chars>'; } else o[k] = v; } return o; };
+  const scrub = (s) => { if (typeof s !== 'string') return s; let out = s.replace(shape, (m) => '<redacted key ' + m.length + ' chars>'); for (const sec of secrets) out = out.split(sec).join('<redacted secret ' + sec.length + ' chars>'); return out; };
+`
+
 // tapJS — installed inside an inspected pane: logs every API request (headers
-// redacted, body verbatim) and its response headers to ~/.8/stream/<pid>.req.jsonl,
-// and tees SSE bodies to <pid>.sse. Idempotent.
-const tapJS = `(() => {
+// redacted, body SCRUBBED of key-shaped tokens and of any header secret echoed
+// into it) and its response headers to ~/.8/stream/<pid>.req.jsonl, and tees
+// SSE bodies (scrubbed per chunk) to <pid>.sse. Idempotent.
+const tapJS = `(() => {` + tapScrubJS + `
   if (globalThis.__tap) return 'already:' + globalThis.__tap.req;
   const home = process.env.HOME, pid = process.pid;
   const T = { req: home + '/.8/stream/' + pid + '.req.jsonl', sse: home + '/.8/stream/' + pid + '.sse', n: 0, err: '' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
-  const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
   const orig = globalThis.fetch;
   globalThis.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
@@ -283,7 +310,7 @@ const tapJS = `(() => {
     let rec = null;
     if (api) { T.n++; rec = { seq: T.n, ts: new Date().toISOString(), url, method: (init && init.method) || 'GET' };
       try { rec.headers = redact(new Headers((init && init.headers) || {})); } catch (e) { rec.headers_err = String(e); }
-      try { const b = init && init.body; rec.body = typeof b === 'string' ? b : b ? '<' + (b.constructor && b.constructor.name) + '>' : ''; } catch (e) { rec.body_err = String(e); } }
+      try { const b = init && init.body; rec.body = typeof b === 'string' ? scrub(b) : b ? '<' + (b.constructor && b.constructor.name) + '>' : ''; } catch (e) { rec.body_err = String(e); } }
     const t0 = Date.now();
     const res = await orig.call(this, input, init);
     if (!rec) return res;
@@ -292,7 +319,7 @@ const tapJS = `(() => {
     try { const ct = res.headers.get('content-type') || '';
       if (ct.includes('text/event-stream') && res.body) { const [a, b] = res.body.tee();
         ws.write('\n### ' + rec.seq + ' ' + rec.ts + ' ' + url + '\n'); ws.flush();
-        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(dec.decode(value, { stream: true })); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
+        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(scrub(dec.decode(value, { stream: true }))); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
         return new Response(a, { status: res.status, statusText: res.statusText, headers: res.headers }); } } catch (e) { T.err = String(e); }
     return res;
   };
@@ -317,7 +344,7 @@ func (c *collector) handlePaneTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"no inspector for that pane — launch it with BUN_INSPECT=ws://127.0.0.1:<port>/dbg"}`, 404)
 		return
 	}
-	os.MkdirAll(os.ExpandEnv("$HOME/.8/stream"), 0o755)
+	ensureStreamDir()
 	res, err := wsEval(wsurl, tapJS)
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": err.Error()})
@@ -453,7 +480,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 	}
 	cmd.Env = append(envWithout(os.Environ(), "BUN_INSPECT"), "BUN_INSPECT="+wsurl+"?wait=1")
 	cmd.Stdin = devNull()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8/stream"), 0o755)
+	ensureStreamDir()
 	if err := cmd.Start(); err != nil {
 		return nil, wsurl, err
 	}
