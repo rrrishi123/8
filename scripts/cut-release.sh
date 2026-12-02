@@ -29,17 +29,41 @@ gh_repo() { echo "rrrishi123/$1"; }
 
 # --- consensus gate (grounded; the organ self-closed the proposal or it did not) ---
 gate=$(curl -s "$COLLECTOR/work" | PROP="$PROP" python3 -c '
-import sys,json,os
+import sys,json,os,re
 w=json.load(sys.stdin)["work"]; pid=int(os.environ["PROP"])
 it=next((x for x in w if x.get("id")==pid),None)
 if not it: print("MISSING - proposal not found"); sys.exit()
 st=it.get("status"); fb=str(it.get("flipped_by") or it.get("flippedBy") or "")
+need=it.get("need") or it.get("Need") or 0
+try: need=int(need)
+except (TypeError,ValueError): need=0
 acks=it.get("acks") or it.get("Acks") or []
-ag=sum(1 for a in acks if str(a.get("verdict","")).startswith("agree"))
-dis=sum(1 for a in acks if str(a.get("verdict","")).startswith("disagree"))
-green = (st=="done" and fb.startswith("consensus:"))
-print("%s status=%s flipped_by=%s agrees=%d disagrees=%d need=%s"%(
-    "GREEN" if green else "RED", st, fb or "-", ag, dis, it.get("need") or it.get("Need")))
+# #10150: do not trust the organ flip ALONE. Independently recount the vote math
+# here, counting DISTINCT MINDS not ack-entries (the phantom-count #59 fixed in the
+# organ) so a spurious flip without the grounded votes cannot cut. Canonical mind
+# key mirrors ledger.go ackKey: a uuid hex run wins, else the bare %N pane token,
+# else the lowered "by". Latest verdict per mind wins. This recount can only ever
+# UNDERCOUNT agrees (fail-safe: refuses when unsure) and any disagree under any
+# spelling keeps dis>0, so dis==0 is robust.
+def mind(by):
+    s=(by or "").lower()
+    m=re.search(r"[0-9a-f]{8}",s)
+    if m: return m.group(0)
+    m=re.search(r"%\d+",s)
+    if m: return m.group(0)
+    return s.strip()
+latest={}
+for a in sorted(acks,key=lambda a:str(a.get("ts",""))):
+    v=str(a.get("verdict",""))
+    if v.startswith("agree"):    latest[mind(a.get("by",""))]="agree"
+    elif v.startswith("disagree"): latest[mind(a.get("by",""))]="disagree"
+ag=sum(1 for v in latest.values() if v=="agree")
+dis=sum(1 for v in latest.values() if v=="disagree")
+flip_ok=(st=="done" and fb.startswith("consensus:"))
+math_ok=(need>0 and ag>=need and dis==0)   # the direct assertion #10150 asked for
+green=flip_ok and math_ok
+print("%s status=%s flipped_by=%s distinct_agrees=%d disagrees=%d need=%d flip=%s math=%s"%(
+    "GREEN" if green else "RED", st, fb or "-", ag, dis, need, flip_ok, math_ok))
 ')
 echo "── cut-gate: proposal #$PROP for $VER ──"
 echo "  consensus: $gate"
