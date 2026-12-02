@@ -36,8 +36,15 @@ type tuiState struct {
 var (
 	tuiMu     sync.Mutex
 	tuiByPane = map[string]*tuiState{}
-	cappedRe  = regexp.MustCompile(`(?i)adjust monthly spend limit|usage limit|rate limit|out of (credits?|tokens)|upgrade to (increase|continue)|limit reached`)
-	resetsRe  = regexp.MustCompile(`(?i)resets?\s+(at\s+|in\s+)?[0-9][0-9:apm\s]*[0-9apm]`)
+	// cappedRe — the claude-code spend/usage/session-limit modal, as a LINE-ANCHORED
+	// phrase, not a loose substring. pilot-b (%64, read-only) found two bugs in the
+	// old `...|usage limit|rate limit|...|limit reached` form: (1) it had no pattern
+	// for "session limit", so %31 (screen+JSONL "You've hit your session limit · resets
+	// 1:10am") read idle while capped; (2) the bare "rate limit" alternative matched an
+	// incidental transcript line on %16, so its cap flickered as text scrolled. These
+	// are the real claude modals (receipts: %31 %29 %16 %55) and nothing looser.
+	cappedRe = regexp.MustCompile(`(?i)(you'?ve|you have) hit your (session|usage|rate) limit|(session|usage|rate) limit reached|limit resets|adjust (your )?monthly spend limit|out of (credits?|tokens)|upgrade to (increase|continue)`)
+	resetsRe = regexp.MustCompile(`(?i)resets?\s+(at\s+|in\s+)?[0-9][0-9:apm\s]*[0-9apm]`)
 	// the working-word: Claude Code's whimsical gerund on the spinner line
 	// ("✽ Enchanting…", "✻ Discombobulating…"). A mind's palette — you can only
 	// read a sibling's words by watching its pane work (#mind naming).
