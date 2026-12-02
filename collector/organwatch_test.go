@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +85,52 @@ func TestOrganText(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("organText missing %q in %q", want, s)
 		}
+	}
+}
+
+// %8 #10276's failure case: death inscribed, recovery 30s later lands inside
+// organMinGap and is suppressed — the caller must get false so it leaves its
+// state at DEAD and retries; once the gap elapses the recovery writes EXACTLY
+// one dead→ALIVE mark. Before the fix, the suppressed write still advanced
+// seen[], and the ledger said DEAD forever after one fast flap.
+func TestInscribeOrganSuppressedRecoveryThenDue(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".8", "work.json"), []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &collector{}
+	t0 := time.Now().UTC()
+	if !c.inscribeOrgan("fox", "127.0.0.1:4445", false, 0, t0) {
+		t.Fatal("first death mark must write")
+	}
+	if c.inscribeOrgan("fox", "127.0.0.1:4445", true, 30*time.Second, t0.Add(30*time.Second)) {
+		t.Fatal("recovery inside organMinGap must be suppressed (return false)")
+	}
+	if !c.inscribeOrgan("fox", "127.0.0.1:4445", true, 120*time.Second, t0.Add(120*time.Second)) {
+		t.Fatal("recovery after the gap must write")
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".8", "work.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []workItem
+	if err := json.Unmarshal(b, &items); err != nil {
+		t.Fatal(err)
+	}
+	alive, dead := 0, 0
+	for _, it := range items {
+		if strings.Contains(it.Text, "dead→ALIVE") {
+			alive++
+		}
+		if strings.Contains(it.Text, "alive→DEAD") {
+			dead++
+		}
+	}
+	if dead != 1 || alive != 1 {
+		t.Fatalf("want exactly one DEAD and one ALIVE mark, got dead=%d alive=%d (items=%d)", dead, alive, len(items))
 	}
 }

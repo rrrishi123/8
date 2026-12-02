@@ -152,28 +152,38 @@ func (c *collector) watchOrgans(interval time.Duration) {
 				continue
 			}
 			held := now.Sub(prev.since)
-			seen[b.id] = organState{alive: alive, since: now}
 			mu.Unlock()
-			c.inscribeOrgan(b.id, hp, alive, held, now)
+			// advance seen[] ONLY when the mark was written: a suppressed
+			// transition must stay detectable, or one fast flap inside the
+			// min-gap leaves the organ's newest ledger mark wrong until the
+			// next real death (%8 #10276). If the organ returns to prev's
+			// state before the gap elapses, nothing was lost: a flap inside
+			// the gap is noise, not state.
+			if c.inscribeOrgan(b.id, hp, alive, held, now) {
+				mu.Lock()
+				seen[b.id] = organState{alive: alive, since: now}
+				mu.Unlock()
+			}
 		}
 		time.Sleep(interval)
 	}
 }
 
-// inscribeOrgan appends one transition record under c.tmu. Best-effort, like
+// inscribeOrgan appends one transition record under c.tmu and reports whether
+// it wrote — the caller advances its state only on true. Best-effort, like
 // witnessReborn: a sensor-write failure must never wedge the probe loop.
-func (c *collector) inscribeOrgan(id, hostport string, alive bool, held time.Duration, now time.Time) {
+func (c *collector) inscribeOrgan(id, hostport string, alive bool, held time.Duration, now time.Time) bool {
 	c.tmu.Lock()
 	defer c.tmu.Unlock()
 
 	var items []workItem
 	b, err := os.ReadFile(workFile())
 	if err != nil || json.Unmarshal(b, &items) != nil {
-		return // torn ledger is writeWork's problem, never overwritten by a sensor
+		return false // torn ledger is writeWork's problem, never overwritten by a sensor
 	}
 	max, last := scanOrganMarks(items)
 	if !organDue(last[id], now) {
-		return
+		return false
 	}
 	rec := workItem{
 		ID:     max + 1,
@@ -185,4 +195,5 @@ func (c *collector) inscribeOrgan(id, hostport string, alive bool, held time.Dur
 		Text:   organText(id, hostport, alive, held),
 	}
 	writeWork(append(items, rec))
+	return true
 }
