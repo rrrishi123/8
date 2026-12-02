@@ -34,10 +34,52 @@ func selfBaseFromListen(listen string) string {
 	return "http://127.0.0.1:7070"
 }
 
+// peerEnvFile — the join survives a revive. Every relaunch path (the watchdog,
+// fleet-pull's collector-restart, `collector up`) rebuilds the argv but not the
+// env, so a PEER_HUB set by hand was lost on the first bounce. When the env has
+// no hub, the collector reads KEY=VALUE lines from this file itself.
+func peerEnvFile() string {
+	if p := os.Getenv("EIGHT_PEER_ENV"); p != "" {
+		return p
+	}
+	return os.ExpandEnv("$HOME/.8/peer.env")
+}
+
+// peerEnv returns the env value, else the peer.env value, for key.
+func peerEnv(key string, file map[string]string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return file[key]
+}
+
+func readPeerEnvFile() map[string]string {
+	m := map[string]string{}
+	b, err := os.ReadFile(peerEnvFile())
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if ok {
+			m[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return m
+}
+
 func peerJoinFromEnv() (peerJoinConfig, error) {
-	hub := strings.TrimSpace(os.Getenv("PEER_HUB"))
+	var file map[string]string
+	if os.Getenv("PEER_HUB") == "" && os.Getenv("HUB") == "" {
+		file = readPeerEnvFile() // only when the env names no hub: the env still wins
+	}
+	hub := peerEnv("PEER_HUB", file)
 	if hub == "" {
-		hub = strings.TrimSpace(os.Getenv("HUB"))
+		hub = peerEnv("HUB", file)
 	}
 	if hub == "" {
 		return peerJoinConfig{}, nil
@@ -49,14 +91,14 @@ func peerJoinFromEnv() (peerJoinConfig, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/peers"
 	u.RawPath = ""
-	host := strings.TrimSpace(os.Getenv("PEER_HOST"))
+	host := peerEnv("PEER_HOST", file)
 	if host == "" {
 		host, err = os.Hostname()
 		if err != nil || host == "" {
 			return peerJoinConfig{}, fmt.Errorf("peer join needs PEER_HOST or a system hostname")
 		}
 	}
-	return peerJoinConfig{endpoint: u.String(), host: host, token: os.Getenv("PEER_TOKEN")}, nil
+	return peerJoinConfig{endpoint: u.String(), host: host, token: peerEnv("PEER_TOKEN", file)}, nil
 }
 
 func (c *collector) peerHeartbeat(host string) (peer, error) {

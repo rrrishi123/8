@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ func TestPeerJoinConfig(t *testing.T) {
 	for _, key := range []string{"PEER_HUB", "HUB", "PEER_HOST", "PEER_TOKEN"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("EIGHT_PEER_ENV", filepath.Join(t.TempDir(), "none")) // not this host's real ~/.8/peer.env
 	cfg, err := peerJoinFromEnv()
 	if err != nil || cfg.endpoint != "" {
 		t.Fatalf("join must be disabled by default: %+v, %v", cfg, err)
