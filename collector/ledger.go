@@ -158,7 +158,7 @@ type ack struct {
 	Verdict string `json:"verdict"`
 	TS      string `json:"ts"`
 	// keys.go: Grounded = the ack carried a LIVE key bound to the mind the
-	// by-string names; KeyID = sha256(key)[:8], matchable against GET
+	// by-string names; KeyID = sha256(key) hex, first 16 chars, matchable against GET
 	// /keys?expired=1 once the key is disclosed. Absent = ungrounded (advisory).
 	Grounded bool   `json:"grounded,omitempty"`
 	KeyID    string `json:"key_id,omitempty"`
