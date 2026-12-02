@@ -15,13 +15,26 @@
 # Safety: aborts if a tag already exists or main is not a fast-forward of next.
 # Default is DRY-RUN (prints the plan + gate). Pass --execute to actually cut.
 #
-# Usage: scripts/cut-release.sh <version> <proposal_id> [--execute] [collector_url]
+# Usage: scripts/cut-release.sh <version> <proposal_id> [--execute --authorized "<operator word>"] [collector_url]
+#
+# OUTWARD GATE (%7 #10277 fix 5): consensus GREEN decides READINESS. The push of immutable public
+# tags, main and Releases is the one act the operator carved out for an explicit word. So --execute
+# alone stops after GREEN+safety and PRINTS the per-arm commands; the pushes run only with
+# --authorized "<the operator's word, quoted>", and that word is inscribed on the ledger as a
+# record (X-8-Actor = the runner) BEFORE the first push, so the act is witnessed with its warrant.
 #   scripts/cut-release.sh v0.0.5 9812            # dry-run, shows gate
 #   scripts/cut-release.sh v0.0.5 9812 --execute  # cuts iff consensus GREEN
 set -euo pipefail
 VER="${1:?version e.g. v0.0.5}"; PROP="${2:?consensus proposal id}"
-EXECUTE=0; COLLECTOR="http://127.0.0.1:7070"
-for a in "${@:3}"; do case "$a" in --execute) EXECUTE=1;; http*) COLLECTOR="$a";; esac; done
+EXECUTE=0; AUTH=""; COLLECTOR="http://127.0.0.1:7070"
+set -- "${@:3}"
+while [ $# -gt 0 ]; do case "$1" in
+  --execute) EXECUTE=1;;
+  --authorized) shift; AUTH="${1:-}";;
+  --authorized=*) AUTH="${1#--authorized=}";;
+  http*) COLLECTOR="$1";;
+  *) echo "unknown arg: $1"; exit 2;;
+esac; shift; done
 REPO_ROOT="${EIGHT_REPOS:-$HOME/Desktop/repos}"
 ARMS=(8 http-mcp pilot adapters)
 # repo == rrrishi123/<arm> for all four; no assoc array (macOS /bin/bash is 3.2, no `declare -A`).
@@ -104,8 +117,25 @@ if [ "$EXECUTE" != "1" ]; then
   exit 0
 fi
 
+# --- outward gate: the operator's explicit word, inscribed before the first push ---
+if [ -z "$AUTH" ]; then
+  echo "── consensus GREEN + safety OK, but NO --authorized word: not pushing. The outward step is the operator's. ──"
+  echo "   Re-run with: scripts/cut-release.sh $VER $PROP --execute --authorized \"<operator's word, quoted>\""
+  echo "   Per arm this would run:"
+  for arm in "${ARMS[@]}"; do
+    echo "     [$arm] git push origin origin/next:refs/heads/main · git push origin <sha>:refs/tags/$VER$([ "$arm" = 8 ] && echo " · <sha>:refs/tags/collector/$VER") · gh release create $VER"
+  done
+  exit 3
+fi
+ACTOR="cut-release.sh ${EIGHT_ACTOR:-$USER}"
+inscribe=$(AUTH="$AUTH" VER="$VER" PROP="$PROP" ACTOR="$ACTOR" python3 -I -c '
+import json,os,sys
+print(json.dumps({"kind":"record","status":"done","by":os.environ["ACTOR"],
+  "text":"[cut-release.sh] EXECUTING %s on consensus #%s GREEN under operator authorization, quoted: %s"%(os.environ["VER"],os.environ["PROP"],os.environ["AUTH"])}))')
+curl -s -H "X-8-Actor: $ACTOR" -H 'Content-Type: application/json' -X POST "$COLLECTOR/work" -d "$inscribe" | grep -q '"ok":true' || { echo "  ABORT: could not inscribe the authorization on the ledger — an unwitnessed cut does not run"; exit 2; }
+
 # --- execute the lockstep cut ---
-echo "── EXECUTING cut $VER (consensus #$PROP GREEN) ──"
+echo "── EXECUTING cut $VER (consensus #$PROP GREEN, authorization inscribed) ──"
 for arm in "${ARMS[@]}"; do
   cd "$REPO_ROOT/$arm"; sha=$(git rev-parse origin/next)
   echo "  [$arm] FF main -> $sha"; git push origin "origin/next:refs/heads/main" 2>&1 | tail -1
