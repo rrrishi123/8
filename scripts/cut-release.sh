@@ -45,28 +45,37 @@ except (TypeError,ValueError): need=0
 # live ephemeral key count — mirroring the organ tallyGrounded. Else advisory (all count).
 need_grounded=bool(it.get("need_grounded") or it.get("NeedGrounded"))
 acks=it.get("acks") or it.get("Acks") or []
-# #10150: do not trust the organ flip ALONE. Independently recount the vote math
-# here, counting DISTINCT MINDS not ack-entries (the phantom-count #59 fixed in the
-# organ) so a spurious flip without the grounded votes cannot cut. Canonical mind
-# key mirrors ledger.go ackKey: a uuid hex run wins, else the bare %N pane token,
-# else the lowered "by". Latest verdict per mind wins. This recount can only ever
-# UNDERCOUNT agrees (fail-safe: refuses when unsure) and any disagree under any
-# spelling keeps dis>0, so dis==0 is robust.
-def mind(by):
+# #10150: do not trust the organ flip ALONE. Independently recount the vote math here,
+# counting DISTINCT MINDS not ack-entries. philo #10281 (control run on item 9812, the phantom
+# close #59 fixed, went GREEN with one identifier per spelling): a mind is the UNION of every
+# identifier its spellings carry — every 8-hex run AND every %N token — unified with union-find
+# (the collector sameMind semantics), latest verdict per root. "%12" and "%12 (7261eb6b-…)" are
+# one mind, so 9812's six entries count as the four minds they were. Residual, stated: a
+# spelling with NO id token at all stays its own root, which is why math_ok is ANDed with
+# flip_ok (the organ owns the pane->uuid map) and never trusted alone.
+parent={}
+def find(x):
+    parent.setdefault(x,x)
+    while parent[x]!=x: parent[x]=parent[parent[x]]; x=parent[x]
+    return x
+def ids(by):
     s=(by or "").lower()
-    m=re.search(r"[0-9a-f]{8}",s)
-    if m: return m.group(0)
-    m=re.search(r"%\d+",s)
-    if m: return m.group(0)
-    return s.strip()
+    out=set(re.findall(r"\b[0-9a-f]{8}\b",s))|set(re.findall(r"%\d+",s))
+    return out or {s.strip()}
+for a in acks:
+    i=sorted(ids(a.get("by","")))
+    for o in i[1:]: parent[find(i[0])]=find(o)
 latest={}
 for a in sorted(acks,key=lambda a:str(a.get("ts",""))):
     v=str(a.get("verdict",""))
     gr=bool(a.get("grounded") or a.get("Grounded"))
     if need_grounded and v.startswith("agree") and not gr:
         continue  # proposal requires a key-grounded agree; this one is ungrounded -> uncounted
-    if v.startswith("agree"):    latest[mind(a.get("by",""))]="agree"
-    elif v.startswith("disagree"): latest[mind(a.get("by",""))]="disagree"
+    if not (v.startswith("agree") or v.startswith("disagree")): continue
+    latest[find(sorted(ids(a.get("by","")))[0])]="agree" if v.startswith("agree") else "disagree"
+roots={}
+for k,v in latest.items(): roots[find(k)]=v
+latest=roots
 ag=sum(1 for v in latest.values() if v=="agree")
 dis=sum(1 for v in latest.values() if v=="disagree")
 flip_ok=(st=="done" and fb.startswith("consensus:"))
