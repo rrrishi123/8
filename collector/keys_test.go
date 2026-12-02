@@ -9,7 +9,7 @@ import (
 // and no longer grounds anything. All clocks injected, no sleeping.
 func TestKeyMintVerifyExpireDisclose(t *testing.T) {
 	now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
-	k := &keyring{now: func() time.Time { return now }, file: ""}
+	k := &keyring{now: func() time.Time { return now }, file: nil}
 	uuid := "f9129044-e1f3-4ff4-862a-fe4dcb1cdbda"
 	ak := k.mint(uuid)
 	if len(ak.Key) != 32 || len(ak.KeyID) != 16 || ak.KeyID != keyIDOf(ak.Key) || !ak.Expires.Equal(now.Add(keyTTL)) {

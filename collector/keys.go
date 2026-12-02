@@ -62,10 +62,10 @@ type keyring struct {
 	mu   sync.Mutex
 	keys []actorKey
 	now  func() time.Time
-	file string
+	file func() string // resolved at use, not at init: tests that re-point HOME must not persist into the real ~/.8 (a #62 review run did, 14:35Z)
 }
 
-var keys = &keyring{now: time.Now, file: keysFile()}
+var keys = &keyring{now: time.Now, file: keysFile}
 
 func keysFile() string { return os.ExpandEnv("$HOME/.8/keys.json") }
 
@@ -150,25 +150,33 @@ func (k *keyring) disclosed() []actorKey {
 // persistLocked — survive a rebirth (#57): the file is 0600 and holds live and
 // expired keys alike; on load nothing is trusted that the file does not say.
 func (k *keyring) persistLocked() {
-	if k.file == "" {
+	if k.file == nil {
+		return
+	}
+	path := k.file()
+	if path == "" {
 		return
 	}
 	b, err := json.Marshal(k.keys)
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(k.file), 0o700)
-	tmp := k.file + ".tmp"
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err == nil {
-		_ = os.Rename(tmp, k.file)
+		_ = os.Rename(tmp, path)
 	}
 }
 
 func (k *keyring) load() {
-	if k.file == "" {
+	if k.file == nil {
 		return
 	}
-	b, err := os.ReadFile(k.file)
+	path := k.file()
+	if path == "" {
+		return
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
