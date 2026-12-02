@@ -58,18 +58,32 @@ acks=it.get("acks") or it.get("Acks") or []
 # else the lowered "by". Latest verdict per mind wins. This recount can only ever
 # UNDERCOUNT agrees (fail-safe: refuses when unsure) and any disagree under any
 # spelling keeps dis>0, so dis==0 is robust.
-def mind(by):
+# philo #10281 (control run on item 9812, the phantom close #59 fixed, went GREEN here): a mind is
+# the UNION of every identifier its spellings carry — every uuid / 8-hex run AND every %N token —
+# unified with union-find (the collector sameMind semantics), latest verdict per root. With one
+# identifier per spelling, "%12" and "%12 (7261eb6b-…)" were two minds and the six entries of 9812
+# counted as six. Residual, stated: a spelling with NO id token at all (a bare name) stays its own
+# root; that is why math_ok is ANDed with flip_ok (the organ owns the pane->uuid map), never alone.
+parent={}
+def find(x):
+    parent.setdefault(x,x)
+    while parent[x]!=x: parent[x]=parent[parent[x]]; x=parent[x]
+    return x
+def ids(by):
     s=(by or "").lower()
-    m=re.search(r"[0-9a-f]{8}",s)
-    if m: return m.group(0)
-    m=re.search(r"%\d+",s)
-    if m: return m.group(0)
-    return s.strip()
+    out=set(re.findall(r"\b[0-9a-f]{8}\b",s))|set(re.findall(r"%\d+",s))
+    return out or {s.strip()}
+for a in acks:
+    i=sorted(ids(a.get("by","")))
+    for o in i[1:]: parent[find(i[0])]=find(o)
 latest={}
 for a in sorted(acks,key=lambda a:str(a.get("ts",""))):
     v=str(a.get("verdict",""))
-    if v.startswith("agree"):    latest[mind(a.get("by",""))]="agree"
-    elif v.startswith("disagree"): latest[mind(a.get("by",""))]="disagree"
+    if not (v.startswith("agree") or v.startswith("disagree")): continue
+    latest[find(sorted(ids(a.get("by","")))[0])]="agree" if v.startswith("agree") else "disagree"
+roots={}
+for k,v in latest.items(): roots[find(k)]=v
+latest=roots
 ag=sum(1 for v in latest.values() if v=="agree")
 dis=sum(1 for v in latest.values() if v=="disagree")
 flip_ok=(st=="done" and fb.startswith("consensus:"))
