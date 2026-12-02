@@ -4754,7 +4754,9 @@ func main() {
 	routeEvery := flag.Duration("route-todos", envDuration("EIGHT_ROUTE_TODOS", 0), "ALLOCATOR slice-3 (#9728, pack-reworked): period for routing author-opted-in (claimable:true), outward-floored todos to idle opted-in minds. DEFAULT OFF (0): -route-todos=5m or EIGHT_ROUTE_TODOS=5m. Positive opt-in + outward-verb floor (never routes tag, push, cut, publish, cherry-pick, kosaten, thesis, slack, secret) — the authorization line is unreachable through the allocator")
 	socialEvery := flag.Duration("social", envDuration("EIGHT_SOCIAL", 0), "SOCIAL DIGEST (#9971 item 2): period for auto-pushing new timeline acts (others' posts/acks/routes) to each opted-in IDLE mind, so 'discuss among all' is self-running instead of hand-waked. DEFAULT OFF (0): -social=2m or EIGHT_SOCIAL=2m so a watchdog revive keeps it. Opt-in per end; never a busy pane, never %29/work panes (allowlist-gated); the mind decides what to do with the feed")
 	webDir := flag.String("web-dir", os.Getenv("EIGHT_WEB_DIR"), "optional built cockpit directory to serve at / on the collector's port")
+	flag.BoolVar(&requireKey, "require-key", os.Getenv("EIGHT_REQUIRE_KEY") == "1", "keys.go: count only key-grounded acks toward consensus gates (default off = advisory: grounded is surfaced, not enforced)")
 	flag.Parse()
+	keys.load() // keys.go: minted keys survive a rebirth (#57) via ~/.8/actor-keys.json (0600)
 	peerJoin, err := peerJoinFromEnv()
 	if err != nil {
 		log.Fatal(err)
@@ -4934,7 +4936,8 @@ func main() {
 	mux.HandleFunc("/nvimopen", c.handleNvimOpen)         // the editor seat's CONTROL verb (:buffer N)
 	mux.HandleFunc("/daemonframe", c.handleDaemonFrame)   // a daemon's frame: ps line + log tail
 	mux.HandleFunc("/daemonsignal", c.handleDaemonSignal) // the daemons seat's CONTROL verb (watchdog protected)
-	mux.HandleFunc("/identity", c.handleIdentity)         // #437: live identity — GET derives, POST declares
+	mux.HandleFunc("/identity", c.handleIdentity)         // #437: live identity — GET derives, POST declares (+ mints an ephemeral key, keys.go)
+	mux.HandleFunc("/keys", c.handleKeys)                 // keys.go: live key_ids / disclosed expired keys — read-only
 	mux.HandleFunc("/container", c.handleContainer)       // #850: inner-host — docker stats + colima list
 	mux.HandleFunc("/peers", c.handlePeers)               // #886: federation rendezvous — push register/heartbeat
 	mux.HandleFunc("/relay", c.handleRelay)               // #1267: queue a command a NAT'd peer pulls on its beat

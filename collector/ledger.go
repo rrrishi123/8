@@ -27,6 +27,10 @@ type workItem struct {
 	Deps     []int64 `json:"deps,omitempty"`     // ids this task waits on — the PLAN's edges (a DAG)
 	Prio     int64   `json:"prio,omitempty"`     // higher = picked sooner; the operator/agent adjusts the queue
 	Assignee string  `json:"assignee,omitempty"` // a specific tmux pane (e.g. %13) — assign work to another Claude's pane
+	// keys.go (#10185 A1): per-item opt-in — only key-grounded acks count toward
+	// THIS item's gate. Items born before keys close under the rules they were
+	// born under; the global -require-key flips every item at once.
+	NeedGrounded bool `json:"need_grounded,omitempty"`
 	// Epoch — the operator-interval this item was born in (#645): stamp N means
 	// "written between the operator's Nth and N+1th prompt". Legacy rows carry
 	// no field (the pre-epoch era, never back-filled).
@@ -153,6 +157,11 @@ type ack struct {
 	By      string `json:"by"`
 	Verdict string `json:"verdict"`
 	TS      string `json:"ts"`
+	// keys.go: Grounded = the ack carried a LIVE key bound to the mind the
+	// by-string names; KeyID = sha256(key)[:8], matchable against GET
+	// /keys?expired=1 once the key is disclosed. Absent = ungrounded (advisory).
+	Grounded bool   `json:"grounded,omitempty"`
+	KeyID    string `json:"key_id,omitempty"`
 }
 
 // ackKey — a STABLE identity for consensus dedupe (%8 #9713). Minds sign
@@ -187,6 +196,24 @@ func ackKey(by string) string {
 // spellings before the sameMind replace existed (#10089): they collapse here
 // instead of voting — a gate must never count the same mind twice, in either
 // column (#9713).
+// requireKey — fail-closed switch (-require-key / EIGHT_REQUIRE_KEY): when set,
+// only acks grounded by a live ephemeral key (keys.go) count toward a gate.
+// Default off = advisory: every ack counts, grounded is surfaced on the event
+// and the row, so a forge is VISIBLE before it is REFUSED (%7 #10092 option 3
+// then option 1; the ring flips the switch, not the code).
+var requireKey bool
+
+// tallyGrounded — tallyVotes over the grounded acks only.
+func tallyGrounded(acks []ack) (agrees, disagrees int) {
+	g := make([]ack, 0, len(acks))
+	for _, a := range acks {
+		if a.Grounded {
+			g = append(g, a)
+		}
+	}
+	return tallyVotes(g)
+}
+
 func tallyVotes(acks []ack) (agrees, disagrees int) {
 	type vote struct {
 		by, verdict string
@@ -1043,21 +1070,23 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var p struct {
-			ID         int64   `json:"id"`
-			Text       string  `json:"text"`
-			Status     string  `json:"status"`
-			By         string  `json:"by"`
-			Deps       []int64 `json:"deps"`
-			Prio       *int64  `json:"prio"`        // pointer: present-but-0 is a real reorder
-			Assignee   string  `json:"assignee"`    // route this task to a specific tmux pane
-			Sweep      bool    `json:"sweep"`       // #736: bookkeeping close — the CLOSER declares this flip is hygiene, not a claim: no [verify] spawns, flipped_by carries the intent
-			Kind       string  `json:"kind"`        // #1088: task|record — explicit on create; {id,kind} reclassifies
-			Notify     string  `json:"notify"`      // #4441: uuid/role/%N to poke when this task flips done
-			Need       *int    `json:"need"`        // #53: distinct AGREE acks required to self-close (present-but-0 clears the gate)
-			Ack        string  `json:"ack"`         // #53: "agree"|"disagree" — record this caller's receipt against {id}
-			Claimable  *bool   `json:"claimable"`   // #9728: the item-side opt-in the todo-router (slice-3) requires; set by make_tasks.py / an author who means it
-			VerifiedBy string  `json:"verified_by"` // #9795 WHO-gate: the distinct mind whose own agree ack anchors a SELF-close
-			Receipt    string  `json:"receipt"`     // #9795 WHAT-gate: against-what (verdict/artifact/commit); falls back to posted text
+			ID           int64   `json:"id"`
+			Text         string  `json:"text"`
+			Status       string  `json:"status"`
+			By           string  `json:"by"`
+			Deps         []int64 `json:"deps"`
+			Prio         *int64  `json:"prio"`          // pointer: present-but-0 is a real reorder
+			Assignee     string  `json:"assignee"`      // route this task to a specific tmux pane
+			Sweep        bool    `json:"sweep"`         // #736: bookkeeping close — the CLOSER declares this flip is hygiene, not a claim: no [verify] spawns, flipped_by carries the intent
+			Kind         string  `json:"kind"`          // #1088: task|record — explicit on create; {id,kind} reclassifies
+			Notify       string  `json:"notify"`        // #4441: uuid/role/%N to poke when this task flips done
+			Need         *int    `json:"need"`          // #53: distinct AGREE acks required to self-close (present-but-0 clears the gate)
+			Ack          string  `json:"ack"`           // #53: "agree"|"disagree" — record this caller's receipt against {id}
+			Claimable    *bool   `json:"claimable"`     // #9728: the item-side opt-in the todo-router (slice-3) requires; set by make_tasks.py / an author who means it
+			VerifiedBy   string  `json:"verified_by"`   // #9795 WHO-gate: the distinct mind whose own agree ack anchors a SELF-close
+			Receipt      string  `json:"receipt"`       // #9795 WHAT-gate: against-what (verdict/artifact/commit); falls back to posted text
+			Key          string  `json:"key"`           // keys.go: this caller's live ephemeral key (or X-8-Key header); grounds the ack
+			NeedGrounded *bool   `json:"need_grounded"` // keys.go (#10185 A1): on create/adjust — this item's gate counts grounded acks only
 		}
 		json.NewDecoder(r.Body).Decode(&p)
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -1111,6 +1140,9 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			if p.Prio != nil {
 				ni.Prio = *p.Prio
 			}
+			if p.NeedGrounded != nil {
+				ni.NeedGrounded = *p.NeedGrounded
+			}
 			items = append(items, ni)
 			ackID = ni.ID
 			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.add","params":{"id":%d,"text":%q,"by":%q,"deps":%v}}}`, ni.ID, p.Text, p.By, p.Deps))
@@ -1120,6 +1152,7 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 				verdict = "disagree"
 			}
 			who := flipActor(p.By, r)
+			grounded, keyID := keys.verify(requestKey(r, p.Key), uuidForActor(who, func(pane string) string { return paneUUIDMap()[pane] }))
 			for i := range items {
 				if items[i].ID != p.ID {
 					continue
@@ -1134,15 +1167,20 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 					// outvoting it.
 					if sameMind(items[i].Acks[j].By, who) {
 						items[i].Acks[j].Verdict, items[i].Acks[j].TS = verdict, now
+						items[i].Acks[j].Grounded, items[i].Acks[j].KeyID = grounded, keyID
 						replaced = true
 					}
 				}
 				if !replaced {
-					items[i].Acks = append(items[i].Acks, ack{By: who, Verdict: verdict, TS: now})
+					items[i].Acks = append(items[i].Acks, ack{By: who, Verdict: verdict, TS: now, Grounded: grounded, KeyID: keyID})
 				}
 				agrees, disagrees := tallyVotes(items[i].Acks)
+				gAgrees, gDisagrees := tallyGrounded(items[i].Acks)
+				if requireKey || items[i].NeedGrounded { // fail-closed: only key-grounded votes count toward THIS gate (global flag or per-item opt-in)
+					agrees, disagrees = gAgrees, gDisagrees
+				}
 				ackID = items[i].ID
-				c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.ack","params":{"id":%d,"by":%q,"verdict":%q,"agrees":%d,"disagrees":%d,"need":%d}}}`, p.ID, who, verdict, agrees, disagrees, items[i].Need))
+				c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.ack","params":{"id":%d,"by":%q,"verdict":%q,"agrees":%d,"disagrees":%d,"need":%d,"grounded":%t,"key_id":%q,"grounded_agrees":%d,"grounded_disagrees":%d,"require_key":%t}}}`, p.ID, who, verdict, agrees, disagrees, items[i].Need, grounded, keyID, gAgrees, gDisagrees, requireKey))
 				switch {
 				case disagrees > 0 && items[i].Status != "done": // a standing disagree HOLDS the item
 					items[i].Status, items[i].FlippedBy, items[i].TS = "blocked", "consensus:disagree", now
@@ -1155,7 +1193,7 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 				}
 				break
 			}
-		} else if p.ID > 0 && (p.Prio != nil || p.Assignee != "" || p.Kind != "" || p.Notify != "" || p.Need != nil || p.Claimable != nil) && p.Status == "" && p.Ack == "" { // ADJUST THE QUEUE (reorder / reassign / attach notify / re-set the agree-bar / mark claimable) — no rule is frozen
+		} else if p.ID > 0 && (p.Prio != nil || p.Assignee != "" || p.Kind != "" || p.Notify != "" || p.Need != nil || p.Claimable != nil || p.NeedGrounded != nil) && p.Status == "" && p.Ack == "" { // ADJUST THE QUEUE (reorder / reassign / attach notify / re-set the agree-bar / mark claimable) — no rule is frozen
 			for i := range items {
 				if items[i].ID == p.ID {
 					if p.Prio != nil {
@@ -1172,6 +1210,9 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 					}
 					if p.Need != nil { // #53: the agree-bar itself is consensus, not a frozen rule — re-settable (0 clears the gate)
 						items[i].Need = *p.Need
+					}
+					if p.NeedGrounded != nil { // keys.go: opt this item's gate into grounded-only counting (or back out)
+						items[i].NeedGrounded = *p.NeedGrounded
 					}
 					if p.Claimable != nil { // #9728: an author marks (or un-marks) a filed task as router-claimable
 						if canStampClaimable(p.By, items[i]) { // %8 #9759 D2: author / operator / make_tasks only, stamper on the record

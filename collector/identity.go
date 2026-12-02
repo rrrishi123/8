@@ -501,7 +501,13 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		declared[p.UUID] = declaredMind{Name: p.Name, Aliases: p.Aliases, SpawnedBy: p.SpawnedBy, At: now}
 		declMu.Unlock()
 		c.publish(fmt.Sprintf(`{"session":"identity","origin":"COLLECTOR","frame":{"method":"identity.declare","params":{"uuid":%q,"name":%q,"aliases":%q,"pane":%q}}}`, p.UUID, p.Name, strings.Join(p.Aliases, ","), paneForUUID(p.UUID)))
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "name": p.Name, "pane": paneForUUID(p.UUID), "jsonl": jsonlForUUID(p.UUID)})
+		resp := map[string]any{"ok": true, "name": p.Name, "pane": paneForUUID(p.UUID), "jsonl": jsonlForUUID(p.UUID)}
+		if p.Pane != "" { // keys.go: a key is minted ONLY to a pane-verified live session — the proof of presence is the proof of identity
+			ak := keys.mint(p.UUID)
+			resp["key"], resp["key_id"], resp["key_expires"] = ak.Key, ak.KeyID, ak.Expires.UTC().Format(time.RFC3339)
+			resp["key_note"] = "ephemeral; send as X-8-Key (or {\"key\"}) on /work acks to ground them; re-declare to renew; disclosed on GET /keys?expired=1 after expiry"
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 	type row struct {
