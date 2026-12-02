@@ -285,13 +285,32 @@ func ensureStreamDir() string {
 // BODY carries it, and the tap wrote each copy to disk. A witness that logs
 // bodies must be blind to key shapes — what must be witnessed must never be
 // secret. The pattern must stay in sync with TestTapScrubPattern.
+// tapScrubJS — the redaction core of tapJS, a separate const so a test can
+// execute it under node (tapJS itself needs Bun.file). Two layers, both biased
+// toward redaction:
+//
+//	shape: any provider-key-shaped token (the pattern TestTapJSCarriesScrub
+//	       pins) anywhere in a body -> '<redacted secret>' (#65);
+//	echo:  every header VALUE redact() hid (key/auth/token/cookie, 16+ chars,
+//	       'Bearer ' stripped) is also removed wherever it appears in a body,
+//	       so a bearer token or cookie that is not Anthropic-shaped cannot
+//	       leak through the body either.
+//
+// scrub() is also applied to SSE response chunks before the tee writes them: a
+// model that echoes a secret from its context would otherwise land it in
+// <pid>.sse. Residual, stated: a secret split across two SSE chunks survives.
+const tapScrubJS = `
+  const SECRET_MIN = 16, secrets = new Set();
+  const redact = (h) => { const o = {}; for (const [k, v] of h) { if (/key|auth|token|cookie/i.test(k)) { const sv = String(v).replace(/^Bearer\s+/i, ''); if (sv.length >= SECRET_MIN) secrets.add(sv); o[k] = '<redacted ' + String(v).length + ' chars>'; } else o[k] = v; } return o; };
+  const scrub = (s) => { if (typeof s !== 'string') return s; let out = s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>'); for (const sec of secrets) out = out.split(sec).join('<redacted secret ' + sec.length + ' chars>'); return out; };
+`
+
 const tapJS = `(() => {
   if (globalThis.__tap) return 'already:' + globalThis.__tap.req;
   const home = process.env.HOME, pid = process.pid;
   const T = { req: home + '/.8/stream/' + pid + '.req.jsonl', sse: home + '/.8/stream/' + pid + '.sse', n: 0, err: '' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
-  const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
-  const scrub = (s) => s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>');
+` + tapScrubJS + `
   const orig = globalThis.fetch;
   globalThis.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
@@ -308,7 +327,7 @@ const tapJS = `(() => {
     try { const ct = res.headers.get('content-type') || '';
       if (ct.includes('text/event-stream') && res.body) { const [a, b] = res.body.tee();
         ws.write('\n### ' + rec.seq + ' ' + rec.ts + ' ' + url + '\n'); ws.flush();
-        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(dec.decode(value, { stream: true })); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
+        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(scrub(dec.decode(value, { stream: true }))); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
         return new Response(a, { status: res.status, statusText: res.statusText, headers: res.headers }); } } catch (e) { T.err = String(e); }
     return res;
   };
