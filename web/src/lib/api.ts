@@ -160,10 +160,15 @@ export async function identity(): Promise<PaneIdentity[]> {
   return j.identity || [];
 }
 export interface PaneSendResult { sent: number; total: number; targets: { pane: string; sent: boolean }[] }
-export async function panesSend(text: string, panes: string[], all: boolean, force = false): Promise<PaneSendResult> {
+// imageB64 (#10096 operator path): a picked/dropped/pasted image as base64; the hub
+// validates (magic bytes, 8MiB, 8192px), stores it under ~/.8/images and types a
+// provenance-labelled PATH into the pane — pixels never ride the tmux buffer.
+export async function panesSend(text: string, panes: string[], all: boolean, force = false, imageB64?: string): Promise<PaneSendResult> {
+  const body: Record<string, unknown> = all ? { all: true, text, force } : { panes, text, force };
+  if (imageB64) body.image = imageB64;
   const r = await fetch(`${BASE}/panes/send`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-8-Actor': 'cockpit' },
-    body: JSON.stringify(all ? { all: true, text, force } : { panes, text, force }),
+    body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error(`${r.status} ${r.status === 404 ? '— /panes/send not deployed yet (restart the collector)' : await r.text()}`);
   return r.json();

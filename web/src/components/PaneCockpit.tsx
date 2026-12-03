@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { identity, panesSend, type PaneIdentity, type PaneSendResult } from '../lib/api';
 
 declare const __BUILD_TS__: number;
@@ -16,6 +16,38 @@ export function PaneCockpit({ cardKey }: { cardKey?: string } = {}) {
   const [res, setRes] = useState<PaneSendResult | null>(null);
   const [err, setErr] = useState('');
   const [force, setForce] = useState(false);
+  // #10096 operator path: an attached image (picked, dropped or pasted). The hub
+  // caps at 8 MiB and sniffs magic bytes; we pre-check here so a wrong file is
+  // refused before any upload, and we never let a missed drop navigate the tab
+  // to a file:// URL (the browser default that swallowed Rishi's screenshot).
+  const [img, setImg] = useState<{ name: string; size: number; type: string; b64: string; url: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const IMG_MAX = 8 * 1024 * 1024;
+  // webp deferred to match the hub's validateImage (no dimension cap for webp yet, #10230 seam check)
+  const IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
+  const attach = (f: File | null | undefined) => {
+    if (!f) return;
+    if (!IMG_TYPES.includes(f.type)) { setErr(`not an image the hub accepts (${f.type || 'unknown'}): png, jpeg, gif, webp`); return; }
+    if (f.size > IMG_MAX) { setErr(`image too large: ${(f.size / 1048576).toFixed(1)} MiB > 8 MiB`); return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      const dataUrl = String(rd.result || '');
+      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      if (img) URL.revokeObjectURL(img.url);
+      setImg({ name: f.name, size: f.size, type: f.type, b64, url: URL.createObjectURL(f) });
+      setErr('');
+    };
+    rd.onerror = () => setErr('could not read the file');
+    rd.readAsDataURL(f);
+  };
+  const clearImg = () => { if (img) URL.revokeObjectURL(img.url); setImg(null); if (fileRef.current) fileRef.current.value = ''; };
+  useEffect(() => {
+    // a drop anywhere outside the drop zone must not become a navigation
+    const swallow = (e: DragEvent) => { e.preventDefault(); };
+    window.addEventListener('dragover', swallow);
+    window.addEventListener('drop', swallow);
+    return () => { window.removeEventListener('dragover', swallow); window.removeEventListener('drop', swallow); };
+  }, []);
 
   useEffect(() => {
     let dead = false;
@@ -42,10 +74,11 @@ export function PaneCockpit({ cardKey }: { cardKey?: string } = {}) {
     setSel(next);
   };
   const send = async () => {
-    if (!text.trim() || busy) return;
+    if ((!text.trim() && !img) || busy) return;
     setBusy(true); setErr(''); setRes(null);
     try {
-      setRes(await panesSend(text, chosen, allSelected || chosen.length === 0, force));
+      setRes(await panesSend(text, chosen, allSelected || chosen.length === 0, force, img?.b64));
+      if (img) clearImg();
     } catch (e) {
       const msg = String(e instanceof Error ? e.message : e);
       // #814 root-cause guard: a NetworkError from a long-open tab is almost
@@ -81,15 +114,31 @@ export function PaneCockpit({ cardKey }: { cardKey?: string } = {}) {
         {panes.length === 0 && <div className="empty">no live claude panes seen yet</div>}
       </div>
       <textarea
-        className="pc-text" rows={3} value={text} placeholder="one prompt → the chosen minds (empty selection = all)"
+        className="pc-text" rows={3} value={text} placeholder="one prompt → the chosen minds (empty selection = all) · drop or paste an image here"
         onChange={(e) => setText(e.target.value)}
+        onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
+        onDrop={(e) => { e.preventDefault(); attach(e.dataTransfer.files?.[0]); }}
+        onPaste={(e) => { const f = Array.from(e.clipboardData.items).find((i) => i.kind === 'file')?.getAsFile(); if (f) { e.preventDefault(); attach(f); } }}
       />
+      <div className="pc-image">
+        <input ref={fileRef} type="file" accept={IMG_TYPES.join(',')} style={{ display: 'none' }} onChange={(e) => attach(e.target.files?.[0])} />
+        <button className="pc-attach" type="button" disabled={busy} onClick={() => fileRef.current?.click()} title="attach an image: stored on this Mac under ~/.8/images, the pane receives a path it Reads">
+          {img ? 'replace image' : 'attach image'}
+        </button>
+        {img && (
+          <span className="pc-img-meta">
+            <img className="pc-thumb" src={img.url} alt={img.name} />
+            {img.name} · {(img.size / 1024).toFixed(0)} KiB · {img.type.replace('image/', '')}
+            <button className="pc-attach" type="button" onClick={clearImg} title="remove the attached image">×</button>
+          </span>
+        )}
+      </div>
       <div className="pc-actions">
         <label className="pc-force" title="force: send even into BUSY/working panes — Claude Code & codex queue it as a follow-up (default reaches only idle panes)">
           <input type="checkbox" checked={force} onChange={() => setForce((f) => !f)} /> force
         </label>
-        <button className="pc-send" disabled={busy || !text.trim()} onClick={send}>
-          {busy ? 'sending…' : `send → ${allSelected || chosen.length === 0 ? 'ALL' : chosen.join(' ')}`}
+        <button className="pc-send" disabled={busy || (!text.trim() && !img)} onClick={send}>
+          {busy ? 'sending…' : `send${img ? ' + image' : ''} → ${allSelected || chosen.length === 0 ? 'ALL' : chosen.join(' ')}`}
         </button>
         {res && <span className="pc-res ok">{res.sent}/{res.total} landed{res.targets.filter((t) => !t.sent).length ? ` · failed: ${res.targets.filter((t) => !t.sent).map((t) => t.pane).join(' ')}` : ''}</span>}
         {err && <span className="pc-res err">{err}</span>}
