@@ -7,20 +7,27 @@
 # standing disagree — the witness is the authority, not a person and not %6.
 # Trust the gate, not the diff; here, trust the consensus, not the proposer.
 #
-# Gate (GREEN) requires BOTH (belt and braces, #10150):
+# Gate (GREEN) requires ALL THREE (belt and braces, #10150; sha-binding, %67 #10354):
 #   (a) the organ self-closed it:  status == done AND flipped_by starts "consensus:"
 #   (b) an independent recount:    distinct-mind agrees >= need AND disagrees == 0
 #       (distinct per #59; if the proposal set need_grounded, only key-grounded agrees count, #62)
+#   (c) the proposal NAMES its frozen content — an <arm>@<sha> or <arm> next=<sha>
+#       token for every arm — and every arm's origin/next still matches it. Without (c) the vote approves
+#       content and the tag ships whatever next drifted to (pilot-c %67: between
+#       READY and --execute any merge moves next; the TOCTOU is real, #10354).
 #
 # On GREEN, precondition release-gate.sh $VER --pre must pass, then for each arm in
 # lockstep: FF main<-next, push tag BY REFSPEC (no local tag state), GitHub Release.
-# Safety: aborts if a tag already exists or main is not a fast-forward of next.
-# Default is DRY-RUN (prints the plan + gate). --execute cuts, but ONLY with RISHI_GO=1
-# in the env — the public-tag push is outward-immutable and waits for Rishi's word.
+# Safety: aborts if a tag already exists, main is not a fast-forward of next, or
+# origin/next no longer matches the sha the proposal froze (re-post READY, re-vote).
+# Default is DRY-RUN (prints the plan + gate). --execute cuts, but ONLY with
+# RISHI_GO=<this version> in the env — the public-tag push is outward-immutable and
+# waits for Rishi's word, and the go-word names the version it covers (%67 #10354:
+# an unscoped go can be replayed onto content nobody approved).
 #
 # Usage: scripts/cut-release.sh <version> <proposal_id> [--execute] [collector_url]
-#   scripts/cut-release.sh v0.0.5 9812                     # dry-run, shows gate + plan
-#   RISHI_GO=1 scripts/cut-release.sh v0.0.5 9812 --execute  # cuts iff GREEN and Rishi's go
+#   scripts/cut-release.sh v0.0.5 10329                          # dry-run, shows gate + plan
+#   RISHI_GO=v0.0.5 scripts/cut-release.sh v0.0.5 10329 --execute  # cuts iff GREEN and Rishi's go
 set -euo pipefail
 VER="${1:?version e.g. v0.0.5}"; PROP="${2:?consensus proposal id}"
 EXECUTE=0; COLLECTOR="http://127.0.0.1:7070"
@@ -80,17 +87,41 @@ ag=sum(1 for v in latest.values() if v=="agree")
 dis=sum(1 for v in latest.values() if v=="disagree")
 flip_ok=(st=="done" and fb.startswith("consensus:"))
 math_ok=(need>0 and ag>=need and dis==0)   # the direct assertion #10150 asked for
-green=flip_ok and math_ok
-print("%s status=%s flipped_by=%s distinct_agrees=%d disagrees=%d need=%d grounded_req=%s flip=%s math=%s"%(
-    "GREEN" if green else "RED", st, fb or "-", ag, dis, need, need_grounded, flip_ok, math_ok))
+# (c) sha-binding (%67 #10354): the proposal text must carry <arm>@<sha> or
+# <arm> next=<sha> for EVERY arm (both spellings live on the ledger: #10347 wrote
+# 8@12967ac, #10329 wrote 8 next=12967ac) — the first occurrence per arm is its
+# frozen head. A proposal that does not name its content cannot bind the cut to
+# what was voted: fail-safe RED. The bash side compares each frozen sha against
+# origin/next before any push.
+arms=["8","http-mcp","pilot","adapters"]
+text=str(it.get("text") or "")
+frozen={}
+for m in re.finditer(r"(?<![0-9A-Za-z_-])(8|http-mcp|pilot|adapters)(?:@| next=)([0-9a-f]{7,40})\b", text):
+    frozen.setdefault(m.group(1), m.group(2))
+missing=[a for a in arms if a not in frozen]
+frozen_ok=not missing
+green=flip_ok and math_ok and frozen_ok
+print("%s status=%s flipped_by=%s distinct_agrees=%d disagrees=%d need=%d grounded_req=%s flip=%s math=%s frozen=%s"%(
+    "GREEN" if green else "RED", st, fb or "-", ag, dis, need, need_grounded, flip_ok, math_ok, frozen_ok))
+if frozen_ok:
+    print("FROZEN " + " ".join("%s=%s"%(a,frozen[a]) for a in arms))
+else:
+    print("FROZEN MISSING " + " ".join(missing))
 ')
+FROZEN_LINE=$(printf '%s\n' "$gate" | sed -n 's/^FROZEN //p')
+gate=$(printf '%s\n' "$gate" | sed -n 1p)
+# frozen_for <arm> — the sha the proposal froze for this arm (bash 3.2, no assoc array)
+frozen_for() { for kv in $FROZEN_LINE; do case "$kv" in "$1="*) echo "${kv#*=}"; return;; esac; done; }
 echo "── cut-gate: proposal #$PROP for $VER ──"
 echo "  consensus: $gate"
 if [[ "$gate" != GREEN* ]]; then
-  echo "  VERDICT: RED — not cutting. Consensus has not self-closed the proposal."
+  echo "  VERDICT: RED — not cutting. Consensus has not self-closed the proposal,"
+  echo "           or it does not name an <arm>@<sha> frozen head for every arm (#10354)."
   echo "           (refutable: the ring lands its grounded agrees, the organ flips it, rerun.)"
+  case "$FROZEN_LINE" in MISSING*) echo "  frozen heads: $FROZEN_LINE — the READY proposal must state them to bind the cut";; esac
   exit 1
 fi
+echo "  frozen heads (proposal #$PROP): $FROZEN_LINE"
 
 # --- precondition: release-gate --pre must pass BEFORE any arm work (%8 #10271 fix 2) ---
 # the read-only gate asserts the tag is absent and the 5 version literals already read $VER.
@@ -109,6 +140,15 @@ fi
 echo "── pre-cut safety (all arms must pass before any push) ──"
 for arm in "${ARMS[@]}"; do
   cd "$REPO_ROOT/$arm"; git fetch origin --tags -q 2>/dev/null
+  # sha-binding (#10354): the arm must still BE what the proposal froze. If next
+  # moved since READY closed, the vote no longer describes this content — re-post
+  # READY at the new sha and re-vote; do not cut.
+  f=$(frozen_for "$arm"); sha=$(git rev-parse origin/next)
+  [ -n "$f" ] || { echo "  ABORT $arm: no frozen head parsed for this arm (gate bug — an empty prefix would match anything)"; exit 2; }
+  case "$sha" in
+    "$f"*) echo "  $arm: origin/next $(git rev-parse --short origin/next) matches frozen $f" ;;
+    *) echo "  ABORT $arm: origin/next ($sha) does not match the frozen head $f named by proposal #$PROP — next moved since READY closed. Re-post READY at the new sha and re-vote (#10329 staleness clause, #10354). Nothing was pushed."; exit 2 ;;
+  esac
   git merge-base --is-ancestor origin/main origin/next 2>/dev/null || { echo "  ABORT $arm: main is NOT a fast-forward of next"; exit 2; }
   git ls-remote --tags origin "$VER" 2>/dev/null | grep -q "refs/tags/$VER$" && { echo "  ABORT $arm: tag $VER already exists"; exit 2; }
   # the 8 arm ships a NESTED go module (collector/) — go install .../collector@$VER
@@ -134,20 +174,26 @@ fi
 # Consensus may declare the release READY (inward). The push of immutable public tags +
 # GitHub Releases is the ONE act the ring does not fire on its own standing — it needs
 # Rishi's explicit word THIS session. The script enforces that structurally: --execute
-# alone is not enough; it also requires RISHI_GO=1 in the environment, set by the human
-# who carries the go. Without it we refuse even on GREEN.
-if [ "${RISHI_GO:-}" != "1" ]; then
+# alone is not enough; it also requires RISHI_GO=<version> in the environment, set by
+# the human who carries the go. The go-word NAMES the version it covers (%67 #10354:
+# RISHI_GO=1 is unscoped — a standing yes that could be replayed onto any later cut).
+# Without it we refuse even on GREEN.
+if [ "${RISHI_GO:-}" != "$VER" ]; then
   echo "── REFUSING --execute: consensus is GREEN and READY, but the public-tag push is"
   echo "   outward-immutable (immutable Go-proxy tags + GitHub Releases). That waits for"
-  echo "   Rishi's explicit word this session. Re-run with RISHI_GO=1 once you have it:"
-  echo "     RISHI_GO=1 scripts/cut-release.sh $VER $PROP --execute"
+  echo "   Rishi's explicit word naming THIS version. Re-run once you have it:"
+  echo "     RISHI_GO=$VER scripts/cut-release.sh $VER $PROP --execute"
   exit 3
 fi
 
 # --- execute the lockstep cut ---
-echo "── EXECUTING cut $VER (consensus #$PROP GREEN, RISHI_GO set) ──"
+echo "── EXECUTING cut $VER (consensus #$PROP GREEN, RISHI_GO=$VER) ──"
 for arm in "${ARMS[@]}"; do
   cd "$REPO_ROOT/$arm"; sha=$(git rev-parse origin/next)
+  # re-assert the binding at push time (safety ran seconds ago, but tags are forever)
+  f=$(frozen_for "$arm")
+  [ -n "$f" ] || { echo "  ABORT $arm: no frozen head parsed for this arm — nothing further pushed"; exit 2; }
+  case "$sha" in "$f"*) ;; *) echo "  ABORT $arm: next moved mid-run ($sha != frozen $f) — nothing further pushed"; exit 2;; esac
   echo "  [$arm] FF main -> $sha"; git push origin "origin/next:refs/heads/main" 2>&1 | tail -1
   # push tags BY REFSPEC (%8 #10271 fix 3): no local `git tag` state in these shared
   # checkouts, so a stale local tag from an aborted run cannot fail set -e mid-lockstep.
