@@ -117,6 +117,7 @@ func (c *collector) handlePeers(w http.ResponseWriter, r *http.Request) {
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
 			p.Addr = "http://" + net.JoinHostPort(host, "7070")
 		}
+		extra := p.Extra // THIS beat's extra, before the merge below may carry a sibling beat's forward
 		peerMu.Lock()
 		// MERGE, don't clobber. One host may run several beaters — a collector's
 		// peer-join carrying the tab MANIFEST and a peer-beat shell carrying the
@@ -141,8 +142,9 @@ func (c *collector) handlePeers(w http.ResponseWriter, r *http.Request) {
 		peers[p.Host] = &p
 		n := len(peers)
 		peerMu.Unlock()
-		relayRecordResults(p.Host, results) // record what the peer ran for us
-		pending := relayDrain(p.Host)       // and hand it its next batch to pull
+		limitsIngest(p.Host, p.Actor, extra, now) // self-reported plan limits, display-only (limits.go); absent/invalid keeps the last good
+		relayRecordResults(p.Host, results)       // record what the peer ran for us
+		pending := relayDrain(p.Host)             // and hand it its next batch to pull
 		c.publish(`{"session":"peers","origin":"COLLECTOR","frame":{"method":"peer.heartbeat","params":{"host":` + jsonStr(p.Host) + `}}}`)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "host": p.Host, "peers": n, "pending": pending})
 		return
