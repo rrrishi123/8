@@ -260,11 +260,17 @@ func (c *collector) handleBudget(w http.ResponseWriter, r *http.Request) {
 	if cx != nil {
 		codexProv = cx
 	}
+	// providers: the two MEASURED ones, then every peer's SELF-REPORTED limits under
+	// its host name (limits.go) — display-only, never a gating input, never
+	// overwriting a measured provider that shares the name.
+	now := time.Now()
+	providers := map[string]any{"claude": b, "codex": codexProv}
+	limitsProviders(limitsHosts(now), now, providers)
 	_ = json.NewEncoder(w).Encode(map[string]any{"budget": b, "windows": names, "playlist_allowed": b == nil || !b.Gated,
 		"observed_age_s": age, "sensors_armed": tapped,
-		"providers":            map[string]any{"claude": b, "codex": codexProv},
+		"providers":            providers,
 		"codex_observed_age_s": codexAge,
-		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
+		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Peers' limits (providers.<host>): self-reported on their beat, display-only, status fresh|stale|expired|never. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
 }
 
 // ensureStreamDir — the tap log directory, 0700. MkdirAll alone never tightens
