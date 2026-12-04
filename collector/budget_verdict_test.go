@@ -66,6 +66,36 @@ func TestBudgetVerdictLeavesLiveReadingAlone(t *testing.T) {
 	}
 }
 
+func TestBudgetVerdictNotBlindOnSecondsNewerTraffic(t *testing.T) {
+	// 2026-12-04T21:09Z: a fresh headered record, then an MCP-proxy record 4s later —
+	// that is normal traffic, not blindness.
+	b := staleBudget()
+	b.ObservedAt = "2026-12-04T21:09:47.692Z"
+	b.Windows = map[string]budgetWindow{"7d": {Utilization: 0.08, Status: "allowed", ResetAt: "2026-12-07T07:00:00Z"}}
+	now := time.Date(2026, 12, 4, 21, 9, 53, 0, time.UTC)
+	budgetVerdict(b, "2026-12-04T21:09:51.847Z", now)
+	if b.Blind || b.Note != "" {
+		t.Fatalf("4s of newer non-headered traffic must not read blind: %+v", b)
+	}
+	// 31 minutes of newer traffic with nothing headered: blind
+	budgetVerdict(b, "2026-12-04T21:41:00Z", now.Add(32*time.Minute))
+	if !b.Blind {
+		t.Fatalf("31m of headerless traffic after the last headered record must read blind: %+v", b)
+	}
+}
+
+func TestGapExceeds(t *testing.T) {
+	if gapExceeds("2026-12-04T21:09:47.692Z", "2026-12-04T21:09:51.847Z", 30*time.Minute) {
+		t.Fatal("4s is not > 30m")
+	}
+	if !gapExceeds("2026-12-03T14:24:49.687Z", "2026-12-04T14:32:53.690Z", 30*time.Minute) {
+		t.Fatal("24h is > 30m")
+	}
+	if gapExceeds("garbage", "2026-12-04T14:32:53.690Z", time.Second) {
+		t.Fatal("unparsable never claims a gap")
+	}
+}
+
 func TestBudgetVerdictObservedAfterResetIsLive(t *testing.T) {
 	// a record observed AFTER its window's reset_at (header lag) is a live reading
 	b := staleBudget()

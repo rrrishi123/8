@@ -791,7 +791,11 @@ func budgetVerdict(b *budget, newestAny string, now time.Time) *budget {
 		}
 		notes = append(notes, fmt.Sprintf("%s window reset at %s with no observation since: utilization unknown", name, w.ResetAt))
 	}
-	if newestAny != "" && b.ObservedAt != "" && newestAny > b.ObservedAt {
+	// Blind needs a GAP, not just a newer byte: MCP-proxy and telemetry records
+	// land seconds after every model call, so "any newer record" is always true.
+	// Only when nothing headered has been seen for blindAfter while other tapped
+	// traffic kept flowing is the sensor blind.
+	if newestAny != "" && b.ObservedAt != "" && newestAny > b.ObservedAt && gapExceeds(b.ObservedAt, newestAny, blindAfter) {
 		b.Blind = true
 		b.BlindSince = b.ObservedAt
 		b.NewestRecord = newestAny
@@ -800,6 +804,22 @@ func budgetVerdict(b *budget, newestAny string, now time.Time) *budget {
 	sort.Strings(notes)
 	b.Note = strings.Join(notes, "; ")
 	return b
+}
+
+// blindAfter — how long headered observations may lag other tapped traffic
+// before the sensor is called blind. Generous: a tapped pane that is merely
+// quiet for a while is "stale", which observed_age_s already says.
+const blindAfter = 30 * time.Minute
+
+// gapExceeds — pure: does the RFC3339 pair (a before b) differ by more than d?
+// Unparsable timestamps never claim a gap.
+func gapExceeds(a, b string, d time.Duration) bool {
+	ta, ea := time.Parse(time.RFC3339Nano, a)
+	tb, eb := time.Parse(time.RFC3339Nano, b)
+	if ea != nil || eb != nil {
+		return false
+	}
+	return tb.Sub(ta) > d
 }
 
 // planTier — organizationRateLimitTier from the local Claude Code config
