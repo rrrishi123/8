@@ -160,6 +160,13 @@ func pickReroutes(items []workItem, minds []mindView, now time.Time, stale time.
 			if labelMatches(author, m) || labelMatches(it.Assignee, m) || labelMatches(it.By, m) {
 				continue
 			}
+			// decline is terminal per mind (#9759 D1 — wired into claimables, never
+			// into verifies until #10385: a declined verify cycled back to its decliner
+			// every stale period), and a mind that already ACKED the target is a
+			// co-signer, not a checker (#10333..#10350: six such routes in one day).
+			if declinedByMind(it, m) || ackedByMind(byID[verifyTarget(it.Text)], m) {
+				continue
+			}
 			if pending != nil && pending(m.Pane) > 0 {
 				continue
 			}
@@ -190,6 +197,19 @@ var outwardVerbRe = regexp.MustCompile(`(?i)cherry[- ]?pick|\bport\b|\btag\b|pus
 func claimableRoutable(it workItem) bool {
 	return it.Status == "todo" && it.Claimable && !isVerify(it) &&
 		strings.TrimSpace(it.Assignee) == "" && !outwardVerbRe.MatchString(it.Text)
+}
+
+// ackedByMind — is this mind among the target's ackers? A verify asks for an
+// INDEPENDENT check; whoever already agreed or disagreed on the target has
+// signed it and cannot be its checker. Matches on the same label rules as
+// everything else (uuid, name, pane).
+func ackedByMind(target workItem, m mindView) bool {
+	for _, a := range target.Acks {
+		if labelMatches(a.By, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // declinedByMind — did this mind already decline the item? Checks the whole
