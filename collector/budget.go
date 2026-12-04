@@ -53,6 +53,18 @@ type budget struct {
 	ResearchCeil float64 `json:"research_ceil"`
 	WorkClass    string  `json:"work_class,omitempty"` // T17: whose ceiling this is (foursystem|private|…)
 	FiveH        float64 `json:"five_h_util"`
+	// HONESTY (2026-12-04, #10389): a reading is only as live as its window.
+	// Expired — the primary (5h) window's reset_at is already past: utilization is
+	// UNKNOWN, reported as 0 with status "expired", never as the last number.
+	// Blind — newer tapped traffic exists but carries no unified headers (the
+	// sessions/worker transport): the sensor cannot see; say so instead of serving
+	// a stale window as current. Neither state gates or conserves.
+	Expired      bool   `json:"expired"`
+	Blind        bool   `json:"blind"`
+	BlindSince   string `json:"blind_since,omitempty"`   // last unified observation
+	NewestRecord string `json:"newest_record,omitempty"` // newest tapped record of any kind
+	Plan         string `json:"plan,omitempty"`          // organizationRateLimitTier from the local claude config (non-secret)
+	Note         string `json:"note,omitempty"`
 }
 
 var (
@@ -167,6 +179,7 @@ func (c *collector) budgetNow() *budget {
 	files, _ := filepath.Glob(os.ExpandEnv("$HOME/.8/stream/*.req.jsonl"))
 	var best *budget
 	var bestTS string
+	var newestAny string // newest tapped record regardless of headers (blind detection)
 	for _, f := range files {
 		fh, err := os.Open(f)
 		if err != nil {
@@ -184,6 +197,17 @@ func (c *collector) budgetNow() *budget {
 		}
 		fh.Close()
 		lines := bytes.Split(b, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- { // newest record of ANY kind in this file
+			var anyRec struct {
+				TS string `json:"ts"`
+			}
+			if json.Unmarshal(lines[i], &anyRec) == nil && anyRec.TS != "" {
+				if anyRec.TS > newestAny {
+					newestAny = anyRec.TS
+				}
+				break
+			}
+		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			var rec struct {
 				TS  string            `json:"ts"`
@@ -203,6 +227,8 @@ func (c *collector) budgetNow() *budget {
 		}
 	}
 	if best != nil {
+		budgetVerdict(best, newestAny, time.Now()) // expire dead windows, flag blindness — BEFORE gating
+		best.Plan = planTier()
 		for name, w := range best.Windows {
 			if w.Status == "rejected" || (w.Utilization >= best.Cap && w.ResetInS > 0) {
 				best.Gated = true
@@ -716,4 +742,107 @@ func (c *collector) handleBudgetPoke(w http.ResponseWriter, r *http.Request) {
 		"codex_observed_age_s": cxAge,
 		"note":                 note,
 	})
+}
+
+// ── HONEST READING (2026-12-04, #10389/#10390) ───────────────────────────────
+// On 2026-12-03 every tapped pane moved to the sessions/worker transport, whose
+// responses carry no unified headers. budgetNow kept serving the last /v1/messages
+// record (5h=0.93, conserve) for 24h+, 21h past that window's reset, and the ring
+// idled behind it. Two rules, both pure:
+//
+//	EXPIRED — a window whose reset_at is past is unknown, not current: utilization
+//	          0, status "expired", it cannot gate or conserve.
+//	BLIND   — tapped traffic newer than the last unified record exists: the sensor
+//	          is blind since that record; say so in the body.
+//
+// budgetVerdict mutates b in place and returns it (for tests).
+func budgetVerdict(b *budget, newestAny string, now time.Time) *budget {
+	if b == nil {
+		return nil
+	}
+	var notes []string
+	for name, w := range b.Windows {
+		if w.ResetAt == "" {
+			continue
+		}
+		reset, err := time.Parse(time.RFC3339, w.ResetAt)
+		if err != nil {
+			continue
+		}
+		w.ResetInS = int64(reset.Sub(now).Seconds())
+		if !now.After(reset) {
+			b.Windows[name] = w
+			continue
+		}
+		// observed before the reset and nothing since: the number is dead
+		obs, perr := time.Parse(time.RFC3339Nano, b.ObservedAt)
+		if perr == nil && obs.After(reset) {
+			b.Windows[name] = w
+			continue
+		}
+		w.Utilization = 0
+		w.Status = "expired"
+		b.Windows[name] = w
+		if name == "5h" {
+			b.Expired = true
+			if b.Overage != "" {
+				b.Overage = "expired"
+			}
+		}
+		notes = append(notes, fmt.Sprintf("%s window reset at %s with no observation since: utilization unknown", name, w.ResetAt))
+	}
+	if newestAny != "" && b.ObservedAt != "" && newestAny > b.ObservedAt {
+		b.Blind = true
+		b.BlindSince = b.ObservedAt
+		b.NewestRecord = newestAny
+		notes = append(notes, "blind: tapped traffic since "+b.ObservedAt+" carries no anthropic-ratelimit-unified-* headers (sessions/worker transport); nothing here is current")
+	}
+	sort.Strings(notes)
+	b.Note = strings.Join(notes, "; ")
+	return b
+}
+
+// planTier — organizationRateLimitTier from the local Claude Code config
+// (~/.claude.json → oauthAccount). A plain string such as default_claude_max_20x:
+// no token, no id, no address leaves this function. Cached 10 minutes.
+var (
+	planTierMu   sync.Mutex
+	planTierVal  string
+	planTierRead time.Time
+)
+
+func planTier() string {
+	planTierMu.Lock()
+	defer planTierMu.Unlock()
+	if time.Since(planTierRead) < 10*time.Minute {
+		return planTierVal
+	}
+	planTierRead = time.Now()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return planTierVal
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return planTierVal
+	}
+	planTierVal = planTierFromConfig(raw)
+	return planTierVal
+}
+
+// planTierFromConfig — pure: the tier string or "".
+func planTierFromConfig(raw []byte) string {
+	var cfg struct {
+		OAuth struct {
+			Org  string `json:"organizationRateLimitTier"`
+			User string `json:"userRateLimitTier"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return ""
+	}
+	if cfg.OAuth.User != "" {
+		return cfg.OAuth.User
+	}
+	return cfg.OAuth.Org
 }
