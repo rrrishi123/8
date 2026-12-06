@@ -41,6 +41,8 @@ func TestChromeSeatLine(t *testing.T) {
 		"5861 /Applications/Chromium.app/Contents/MacOS/Chromium Helper --type=renderer --remote-debugging-port=9333", // helper, not the parent
 		"4966 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",                                           // the operator's own browser, no debug port
 		"12 /usr/bin/chromium --remote-debugging-port=9222",                                                           // a different seat/port
+		"13 /usr/bin/chromium --remote-debugging-port=93331 --user-data-dir=/tmp/q",                                   // prefix match is not the seat (#76 review nit)
+		"14 /usr/bin/chromium --remote-debugging-port=19333",                                                          // suffix match is not the seat either
 		"   ",
 	} {
 		if _, _, ok := chromeSeatLine(ln); ok {
