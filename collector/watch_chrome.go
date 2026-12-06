@@ -26,7 +26,7 @@ import (
 // so the binary is everything before the first " --" flag, not the first field.
 func chromeSeatLine(ln string) (pid int, bin string, ok bool) {
 	ln = strings.TrimSpace(ln)
-	if !strings.Contains(ln, "--remote-debugging-port=9333") || strings.Contains(ln, "--type=") {
+	if !hasFlag(ln, "--remote-debugging-port", "9333") || strings.Contains(ln, "--type=") {
 		return 0, "", false
 	}
 	f := strings.SplitN(ln, " ", 2)
@@ -83,4 +83,17 @@ func chromeGuard(seen, alive, ready bool, gone int) (relaunch, nowSeen bool, now
 		return true, true, 0
 	}
 	return false, true, gone
+}
+
+// hasFlag reports whether the command line carries --name=value as a WHOLE token:
+// a plain substring test on "--remote-debugging-port=9333" also matched =93331, so
+// a stray browser on such a port would have read as the seat parent and masked a
+// dead :9333 (reviewer nit on #76 — it failed toward inaction, never a double start).
+func hasFlag(cmdline, name, value string) bool {
+	for _, tok := range strings.Fields(cmdline) {
+		if tok == name+"="+value {
+			return true
+		}
+	}
+	return false
 }
