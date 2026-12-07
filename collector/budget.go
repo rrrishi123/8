@@ -52,7 +52,7 @@ type budget struct {
 	ResearchOK   bool    `json:"research_ok"` // 5h below the ceiling
 	ResearchCeil float64 `json:"research_ceil"`
 	WorkClass    string  `json:"work_class,omitempty"` // T17: whose ceiling this is (foursystem|private|…)
-	FiveH        float64 `json:"five_h_util"`
+	FiveH        float64 `json:"five_h_util"`          // 0 on a weekly-only plan — read research_window/research_util instead
 	// HONESTY (2026-12-04, #10389): a reading is only as live as its window.
 	// Expired — the primary (5h) window's reset_at is already past: utilization is
 	// UNKNOWN, reported as 0 with status "expired", never as the last number.
@@ -65,6 +65,11 @@ type budget struct {
 	NewestRecord string `json:"newest_record,omitempty"` // newest tapped record of any kind
 	Plan         string `json:"plan,omitempty"`          // organizationRateLimitTier from the local claude config (non-secret)
 	Note         string `json:"note,omitempty"`
+	// which window decided the phase (5h | 7d | none), its utilization and the line
+	// it was held to. research_ceil above IS that line, whichever rule ran.
+	ResearchWindow string  `json:"research_window"`
+	ResearchUtil   float64 `json:"research_util"`
+	ResearchLine   float64 `json:"research_line"`
 }
 
 var (
@@ -235,17 +240,11 @@ func (c *collector) budgetNow() *budget {
 				best.Reason = fmt.Sprintf("%s window %s at %.0f%% (resets in %ds)", name, w.Status, w.Utilization*100, w.ResetInS)
 			}
 		}
-		best.ResearchCeil = researchCeil()
 		best.WorkClass = workClass()
 		best.FiveH = best.Windows["5h"].Utilization
-		best.ResearchOK = best.FiveH < best.ResearchCeil
-		if best.ResearchOK {
-			best.Phase = "research"
-		} else {
-			best.Phase = "conserve"
-		}
+		applyResearchVerdict(best, researchCeil(), researchPace(best.Windows, researchCeil(), researchSlack7d(), time.Now()))
 		if best.Phase != lastPhase && lastPhase != "" { // the flip flows to the minds
-			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.phase","params":{"phase":%q,"five_h_util":%.3f,"ceil":%.2f}}}`, best.Phase, best.FiveH, best.ResearchCeil))
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.phase","params":{"phase":%q,"five_h_util":%.3f,"ceil":%.3f,"window":%q,"util":%.3f}}}`, best.Phase, best.FiveH, best.ResearchCeil, best.ResearchWindow, best.ResearchUtil))
 		}
 		lastPhase = best.Phase
 	}
@@ -597,8 +596,18 @@ func codexReading() (map[string]any, any) {
 			gated = gated || (util >= budgetCap() && (remaining > 0 || reset == 0))
 		}
 	}
-	five, _ := windows["5h"].(map[string]any)
-	util, _ := five["utilization"].(float64)
+	// the same live-window rule as the claude side (budget_pace.go): codex
+	// rollouts may carry only a weekly window too.
+	rw := map[string]budgetWindow{}
+	for k, raw := range windows {
+		if win, ok := raw.(map[string]any); ok {
+			u, _ := win["utilization"].(float64)
+			r, _ := win["reset_in_s"].(int64)
+			rw[k] = budgetWindow{Utilization: u, ResetInS: r}
+		}
+	}
+	rv := researchPace(rw, researchCeil(), researchSlack7d(), time.Now())
+	util := rv.Util
 	// PANE is ground truth for a block: codex-budget.sh reads the codex TUI and sets
 	// pane_blocked when it shows "hit your usage limit". Honor it — the rollout's
 	// rate_limits lags or misses the block, so windows-derived gated/util would report
@@ -611,9 +620,15 @@ func codexReading() (map[string]any, any) {
 		}
 	}
 	cx["gated"], cx["cap"], cx["five_h_util"] = gated, budgetCap(), util
-	cx["research_ceil"], cx["research_ok"] = researchCeil(), !gated && util < researchCeil()
+	researchOK := !gated && rv.OK && util < 0.99 // a pane block forces conserve
+	ceil := rv.Line
+	if rv.Window == "none" {
+		ceil = researchCeil()
+	}
+	cx["research_ceil"], cx["research_ok"] = ceil, researchOK
+	cx["research_window"], cx["research_line"] = rv.Window, rv.Line
 	cx["phase"] = "research"
-	if gated || util >= researchCeil() {
+	if !researchOK {
 		cx["phase"] = "conserve"
 	}
 	cx["observed_age_s"] = codexAge(cx)
@@ -865,4 +880,27 @@ func planTierFromConfig(raw []byte) string {
 		return cfg.OAuth.User
 	}
 	return cfg.OAuth.Org
+}
+
+// applyResearchVerdict — fold a researchVerdict into the body: phase, the window
+// that decided, and research_ceil = the LINE that ran (flat ceiling for 5h, pace
+// line for 7d), so a consumer is never shown the flat default while the pace
+// line decided. A fallback note joins the body's note.
+func applyResearchVerdict(b *budget, flatCeil float64, rv researchVerdict) {
+	b.ResearchOK, b.ResearchWindow, b.ResearchUtil, b.ResearchLine = rv.OK, rv.Window, rv.Util, rv.Line
+	b.ResearchCeil = rv.Line
+	if rv.Window == "none" {
+		b.ResearchCeil = flatCeil // nothing ran; show the configured ceiling, not 0
+	}
+	if rv.OK {
+		b.Phase = "research"
+	} else {
+		b.Phase = "conserve"
+	}
+	if rv.Note != "" {
+		if b.Note != "" {
+			b.Note += "; "
+		}
+		b.Note += rv.Note
+	}
 }
