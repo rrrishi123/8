@@ -1472,11 +1472,42 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		Panes []string `json:"panes"`
 		All   bool     `json:"all"`
 		Text  string   `json:"text"`
+		Image string   `json:"image"` // optional base64 image: stored on the Mac, delivered as a path-reference the mind Reads (#10096 delivery, %7)
 		Force bool     `json:"force"` // operator override: send even into BUSY panes (they queue it) — not only idle ones
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
-		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (strings.TrimSpace(req.Text) == "" && req.Image == "") {
+		http.Error(w, `{"error":"need {text or image, and panes[] or all:true}"}`, http.StatusBadRequest)
 		return
+	}
+	// #10096 IMAGE DELIVERY (wiring %6's pure helper into the send path). Bytes
+	// only, fail-closed: decode base64 → validateImage (magic bytes, 8MiB + 8192px
+	// caps, webp refused) → store 0600 under ~/.8/images/<sha>.<ext> → REPLACE the
+	// typed text with a provenance-labeled path the mind Reads. Nothing is written
+	// or typed if validation fails (no partial delivery), and the raw bytes never
+	// reach the ledger or the wire — only the path + sha travel. A tmux buffer is
+	// text, so we never ship pixels; the receiving mind Reads the stored path.
+	if req.Image != "" {
+		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(req.Image))
+		if derr != nil {
+			http.Error(w, `{"error":"image is not valid base64"}`, http.StatusBadRequest)
+			return
+		}
+		mime, ext, verr := validateImage(raw)
+		if verr != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, "image rejected: "+verr.Error()), http.StatusBadRequest)
+			return
+		}
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			http.Error(w, `{"error":"cannot resolve home for image store"}`, http.StatusInternalServerError)
+			return
+		}
+		abs := imageStorePath(home, raw, ext)
+		if werr := writeFileAtomic(abs, raw, 0o600); werr != nil {
+			http.Error(w, `{"error":"image store failed"}`, http.StatusInternalServerError)
+			return
+		}
+		req.Text = imageCaption(actorOf(r, ""), abs, imageSHA(raw), mime, len(raw), strings.TrimSpace(req.Text))
 	}
 	targets := req.Panes
 	if req.All || len(targets) == 0 { // unspecified == the whole live claude choir
