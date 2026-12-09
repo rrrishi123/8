@@ -59,3 +59,6 @@ scripts/apk-keepalive.sh
 
 # python bytecode
 **/__pycache__/
+
+# release-assets.sh output (prebuilt binaries per version; uploaded to GitHub Releases at the cut)
+/dist/
