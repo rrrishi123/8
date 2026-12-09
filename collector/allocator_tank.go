@@ -24,7 +24,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -178,4 +180,16 @@ func openTanks(t map[string]tankVerdict) []string {
 		}
 	}
 	return out
+}
+
+// tankWhy — one line naming why every tank is held (for the social.held frame).
+func tankWhy(t map[string]tankVerdict) string {
+	var parts []string
+	for k, v := range t {
+		if !v.Open {
+			parts = append(parts, k+": "+v.Why)
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "; ")
 }
