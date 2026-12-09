@@ -174,7 +174,12 @@ func TestBudgetAllowsAllocator(t *testing.T) {
 	}{
 		{"nil fail-closed", nil, false},
 		{"gated", &budget{Gated: true, Phase: "research", ObservedAt: fresh}, false},
-		{"conserve phase", &budget{Phase: "conserve", ObservedAt: fresh}, false},
+		// allocator_tank.go (Rishi #10500): the hold line is the working ceiling,
+		// not the phase — conserve below 0.85 no longer idles the organs.
+		{"conserve phase below ceiling", &budget{Phase: "conserve", ObservedAt: fresh, Windows: map[string]budgetWindow{"7d": {Utilization: 0.73}}}, true},
+		{"conserve phase at ceiling", &budget{Phase: "conserve", ObservedAt: fresh, Windows: map[string]budgetWindow{"7d": {Utilization: 0.85}}}, false},
+		{"research phase above ceiling", &budget{Phase: "research", ObservedAt: fresh, Windows: map[string]budgetWindow{"5h": {Utilization: 0.90}}}, false},
+		{"expired window does not hold", &budget{Phase: "conserve", ObservedAt: fresh, Windows: map[string]budgetWindow{"5h": {Utilization: 0.93, Status: "expired"}, "7d": {Utilization: 0.40}}}, true},
 		{"stale verdict", &budget{Phase: "research", ObservedAt: stale}, false},
 		{"research fresh ungated", &budget{Phase: "research", ObservedAt: fresh}, true},
 	}
