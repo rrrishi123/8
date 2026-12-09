@@ -111,10 +111,14 @@ func codexWaiting(screen string) bool {
 // claudeCapped — the claude-code spend/usage-limit modal, read from the plain capture.
 func claudeCapped(screen string) (bool, string) {
 	plain := stripANSI(screen)
-	if cappedRe.FindString(plain) == "" {
-		return false, ""
+	// per-line so the anchored modal phrase must occur within a single line, not be
+	// assembled across a wrap/newline from unrelated text (pilot-b's %16 false positive).
+	for _, line := range strings.Split(plain, "\n") {
+		if cappedRe.MatchString(strings.TrimSpace(line)) {
+			return true, strings.Join(strings.Fields(resetsRe.FindString(plain)), " ")
+		}
 	}
-	return true, strings.Join(strings.Fields(resetsRe.FindString(plain)), " ")
+	return false, ""
 }
 
 // harnessSpecs — the registry. Each kind's data+behavior declared exactly once.
