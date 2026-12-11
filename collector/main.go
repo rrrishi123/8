@@ -1443,8 +1443,9 @@ func (c *collector) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 //	POST /panes/send  {"all":true,"text":"..."}           — every live claude pane
 //	POST /panes/send  {"text":"..."}                      — same (empty == all claude)
 //
-// Only panes whose current command is claude are auto-targeted; an explicit
-// list is sent as-given (the operator chose it). Reply is per-pane {pane,sent}.
+// Only panes whose current command is a mind are auto-targeted; an explicit
+// list is the operator's choice but still passes the RAILS (panes_rails.go):
+// self, pilots and shells are never driven. Reply is per-pane {pane,sent,why?}.
 // splitPaneHost parses a possibly host-qualified pane target (#1267). A bare tmux
 // pane id ("%8") is local and returns qualified=false. "<host>/%8" or
 // "<host>/<seat>/%8" returns the host prefix and the peer-LOCAL pane id (the last
@@ -1478,8 +1479,13 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
 		return
 	}
+	explicit := !req.All && len(req.Panes) > 0 // the operator named its panes
+	cmdOf := map[string]string{}               // one tmux read serves fan-out AND the rails
+	for _, p := range tmuxPanes() {
+		cmdOf[p.ID] = p.Cmd
+	}
 	targets := req.Panes
-	if req.All || len(targets) == 0 { // unspecified == the whole live claude choir
+	if !explicit { // unspecified == the whole live mind choir (rails prune it below)
 		targets = nil
 		for _, p := range tmuxPanes() {
 			if harnessKind(p.Cmd) != "" {
@@ -1513,18 +1519,28 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			local = append(local, t)
 		}
 	}
-	type res struct {
-		Pane string `json:"pane"`
-		Sent bool   `json:"sent"`
+	// RAILS (#10559/#10561, panes_rails.go): self, pilots and bare shells are
+	// never driven — not even when listed; fan-out reaches only opted-in minds
+	// when a registry exists. Denied targets are REPORTED with why, not dropped.
+	// Remote targets are railed by the peer's own /panes/send against its tmux.
+	rc := railCtx{self: callerPane(actorOf(r, "")), cmdOf: cmdOf, explicit: explicit}
+	note := ""
+	if set := loadAllowlist(); len(set) > 0 {
+		p2u := paneUUIDMap()
+		rc.optedIn = func(p string) bool { return allowed(set, p2u[p]) }
+	} else if !explicit {
+		note = "no allocator allowlist registry: fan-out unfiltered by opt-in"
 	}
-	out := make([]res, 0, len(local))
+	local, denied := applyRails(local, rc)
+	out := make([]railVerdict, 0, len(local)+len(denied))
+	out = append(out, denied...)
 	n := 0
 	for _, p := range local {
 		ok := sendPane(p, req.Text, nil, !req.Force) // force -> idleGuard off: reach BUSY panes too (they queue it)
 		if ok {
 			n++
 		}
-		out = append(out, res{Pane: p, Sent: ok})
+		out = append(out, railVerdict{Pane: p, Sent: ok})
 	}
 	// relay the remote targets — one queued /panes/send command per peer host.
 	queued := map[string]int{}
@@ -1536,9 +1552,13 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		})
 		queued[host] = len(panes)
 	}
-	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d}}}`, n, len(local)))
+	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"sent": n, "total": len(local), "targets": out, "queued": queued})
+	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied), "targets": out, "queued": queued}
+	if note != "" {
+		reply["note"] = note
+	}
+	json.NewEncoder(w).Encode(reply)
 }
 
 // handleFetch executes one raw HTTP request server-side (the "curl hit"), and
