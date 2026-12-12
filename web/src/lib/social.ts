@@ -124,3 +124,17 @@ export function threadOf(text: string): number[] {
   }
   return out;
 }
+
+// reportHumanView — the cockpit tells the hub what the human is looking at
+// (collector focus_human.go, PR #84): a REPORT, not a command — it never moves
+// the hero card. `tab` is this cockpit tab's own c= id so two cockpits don't
+// blur. Against a hub without the field it is a harmless 400, swallowed.
+export function reportHumanView(view: string, selection = ''): void {
+  let tab = '';
+  try { tab = new URLSearchParams(location.hash.replace(/^#/, '')).get('c') || ''; } catch { /* no hash */ }
+  fetch(`${BASE}/focus`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...ACTOR },
+    body: JSON.stringify({ human_view: { view, selection, tab } }),
+  }).catch(() => { /* the hub may be down or older than the report — never block the view */ });
+}

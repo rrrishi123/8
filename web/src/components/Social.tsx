@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ageLabel, foldMind, getProfile, getSocial, getWatchers, RECEIPTS, threadOf, type Profile, type SocialEvent, type Watcher } from '../lib/social';
+import { ageLabel, foldMind, getProfile, getSocial, getWatchers, RECEIPTS, reportHumanView, threadOf, type Profile, type SocialEvent, type Watcher } from '../lib/social';
 
 // SOCIAL — the fourth view: the social network of minds, read-only, as a human
 // sees it. Three columns:
@@ -38,6 +38,9 @@ export function Social() {
     const t = window.setInterval(load, POLL_MS);
     return () => { dead = true; clearInterval(t); };
   }, [kind, mind]);
+
+  // the selection travels to the hub too: a mind's line or a record's thread
+  useEffect(() => { reportHumanView('social', mind ? `mind:${mind}` : thread !== null ? `#${thread}` : ''); }, [mind, thread]);
 
   useEffect(() => {
     if (!mind) { setProfile(null); return; }

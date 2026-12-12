@@ -16,6 +16,7 @@ import { ThemePicker } from './components/ThemePicker';
 import { Canvas } from './components/Canvas';
 import { Transports } from './components/Transports';
 import { Social } from './components/Social';
+import { reportHumanView } from './lib/social';
 import { initTheme } from './lib/theme';
 import { openFeed } from './lib/feed';
 import { listSessions, replay } from './lib/api';
@@ -63,6 +64,10 @@ export default function App() {
     setShowWire(v === 'wire');
     setShowSocial(v === 'social');
   }, [setShowCanvas, setShowSocial]);
+  // REPORT the view to the hub (#10594): /focus human_view — so "what view is
+  // Rishi on" is answerable by any mind. A report, never a command.
+  const view = showCanvas ? 'canvas' : showLab ? 'lab' : showWire ? 'wire' : showSocial ? 'social' : 'feed';
+  useEffect(() => { reportHumanView(view); }, [view]);
   useEffect(() => {
     const onJump = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
