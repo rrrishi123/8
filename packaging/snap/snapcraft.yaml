@@ -1,0 +1,60 @@
+# packaging/snap/snapcraft.yaml — the 8 collector as a snap (snapd hosts: Ubuntu & co).
+#
+# STATUS: DRAFT, UNTESTED. Authored on a host without snapcraft; it must be built on
+# Ubuntu (snapcraft + LXD or multipass) and installed with
+#   sudo snap install --dangerous --classic ./eight-collector_*.snap
+# before anyone calls the snapd path verified. The .deb/.apk/.rpm path
+# (packaging/nfpm/) is the one with a live install on record.
+#
+# Design decisions, each stated so a reviewer can kill it:
+# - confinement: classic. The collector is a WITNESS: it enumerates tmux panes and
+#   attaches to browser brokers on the host. Under strict confinement it would boot
+#   blind (witness-only) on every host; classic lets it see what it exists to see.
+#   Classic needs store approval for publication; --dangerous --classic installs locally.
+# - The daemon runs with HOME=$SNAP_COMMON so the ledger (~/.8) PERSISTS across
+#   `snap refresh` — the live-update property asked for in ledger #10638: refresh the
+#   collector while minds keep running, lose no record.
+# - override-build runs the same stamped recipe as build.sh / release-assets.sh
+#   (CGO_ENABLED=0 -trimpath -buildvcs=false -X main.buildSHA), so a snap-installed
+#   collector self-attests its build on /peers instead of "unstamped".
+name: eight-collector
+summary: 8 collector, the witness of the four-system (:7070)
+description: |
+  The 8 collector serves the ledger, allocator, social timeline and cockpit API on
+  :7070, and observes the host's tmux panes and browser brokers so every act is
+  witnessed. `eight-collector up` brings up the substrate; `eight-collector watch`
+  revives it. This snap runs the collector as a service and also exposes the CLI.
+version: git
+grade: devel
+confinement: classic
+base: core24
+
+platforms:
+  amd64:
+  arm64:
+
+parts:
+  collector:
+    plugin: nil
+    source: .
+    build-snaps:
+      # go.mod pins toolchain go1.27.x; adjust the track if the go snap publishes it elsewhere.
+      - go/1.27/stable
+    override-build: |
+      set -e
+      sha="$(git -C "$CRAFT_PART_SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+      cd "$CRAFT_PART_SRC/collector"
+      mkdir -p "$CRAFT_PART_INSTALL/bin"
+      CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+        -ldflags "-s -w -X main.buildSHA=$sha" \
+        -o "$CRAFT_PART_INSTALL/bin/eight-collector" .
+
+apps:
+  eight-collector:
+    command: bin/eight-collector
+  collector:
+    command: bin/eight-collector -listen :7070
+    daemon: simple
+    restart-condition: on-failure
+    environment:
+      HOME: $SNAP_COMMON
