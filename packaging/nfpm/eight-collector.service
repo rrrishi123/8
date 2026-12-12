@@ -1,0 +1,18 @@
+[Unit]
+Description=8 collector - the four-system witness (:7070)
+Documentation=https://github.com/rrrishi123/8
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The collector keeps its ledger and state under $HOME/.8. As a system service
+# that home is a dedicated state directory; to run it as your own user instead,
+# `systemctl edit eight-collector` and set User= plus Environment=HOME=.
+Environment=HOME=/var/lib/eight-collector
+StateDirectory=eight-collector
+ExecStart=/usr/bin/eight-collector -listen :7070
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
