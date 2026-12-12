@@ -257,6 +257,15 @@ func paneJsonlByContent(tb, pane, projDir string) string {
 // another's transcript (/attention on %8 grabbed the IAM session). Fallback,
 // stated: a FRESH claude carries no --resume in argv, so when the uuid chain
 // yields nothing we fall back to the old cwd+content match (paneJsonl).
+// projectDirFor — Claude Code's project-dir name for a cwd. CC replaces BOTH '/'
+// and '.' with '-' (observed firsthand: a mind launched from ~/.8/<proj> has its
+// transcript under ~/.claude/projects/-<home>--8-<proj> — the '--' is the
+// sanitized '.'). The old derivation replaced only '/', so a mind launched from
+// any dotted path was looked up in a dir that does not exist (#10677 F2). Pure.
+func projectDirFor(cwd string) string {
+	return strings.NewReplacer("/", "-", ".", "-").Replace(cwd)
+}
+
 func paneTranscript(tb, pane string) (string, time.Time) {
 	pidOf := ""
 	if out, err := tmuxOut(tb, "display-message", "-p", "-t", pane, "#{pane_pid}"); err == nil {
@@ -277,7 +286,7 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if err != nil {
 		return "", time.Time{}
 	}
-	projDir := os.ExpandEnv("$HOME/.claude/projects/") + strings.ReplaceAll(strings.TrimSpace(string(cwdb)), "/", "-")
+	projDir := os.ExpandEnv("$HOME/.claude/projects/") + projectDirFor(strings.TrimSpace(string(cwdb)))
 	return paneJsonl(tb, pane, projDir)
 }
 
@@ -369,19 +378,73 @@ var (
 )
 
 // jsonlForUUID discovers the transcript by searching, never by assuming a path.
+// jsonlForUUID — the LIVE transcript for a uuid: the newest-modified DISTINCT
+// file across every project dir (claude), else the codex rollout — never the
+// first glob hit. filepath.Glob is lexical, and one uuid can be reachable under
+// two project dirs when the same cwd was sanitized two ways (ledger #10677,
+// corrected in #10695): on this fleet one mind's transcript sits under both a
+// dotted-launch-dir name ("-<home>--8-<proj>") and the plain one
+// ("-<home>-Desktop-repos-8-<proj>"); the first is a SYMLINK to the second,
+// so hits[0] served the whole transcript through the link (no data loss) — but
+// two DISTINCT files (a cwd-mismatched resume forking a transcript) would have
+// made hits[0] an arbitrary lexical pick. Candidates are canonicalised (symlinks
+// resolved, duplicates dropped) so an alias is never mistaken for ambiguity.
 func jsonlForUUID(uuid string) string {
+	return newestPath(jsonlCandidatesForUUID(uuid))
+}
+
+// jsonlCandidatesForUUID — every DISTINCT transcript that claims this uuid, as
+// canonical paths: claude project dirs first, else codex rollouts. len>1 =
+// genuinely ambiguous (two real files); len==0 for a live pane = no durable
+// transcript (the child-session / saving-off symptom the identity binding flags).
+func jsonlCandidatesForUUID(uuid string) []string {
 	if uuid == "" {
-		return ""
+		return nil
 	}
 	hits, _ := filepath.Glob(os.ExpandEnv("$HOME/.claude/projects/*/") + uuid + ".jsonl")
-	if len(hits) > 0 {
-		return hits[0]
+	if len(hits) == 0 {
+		hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
 	}
-	hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
-	if len(hits) > 0 {
-		return hits[0]
+	return canonicalUnique(hits)
+}
+
+// canonicalUnique — resolve symlinks and drop duplicates, first-seen order kept.
+// A path that cannot be resolved is kept as given, never dropped.
+func canonicalUnique(paths []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range paths {
+		c := p
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			c = r
+		}
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
 	}
-	return ""
+	return out
+}
+
+// newestPath — the most recently modified of the paths ("" for none). A path
+// that cannot be stat'ed loses to one that can; if none can, the first is kept
+// rather than vanishing (the old behaviour, never worse).
+func newestPath(paths []string) string {
+	best, bestT := "", time.Time{}
+	for _, p := range paths {
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if best == "" || fi.ModTime().After(bestT) {
+			best, bestT = p, fi.ModTime()
+		}
+	}
+	if best == "" && len(paths) > 0 {
+		return paths[0]
+	}
+	return best
 }
 
 // nameForUUID — the mind's OWN declared name for a uuid; blank when undeclared.
