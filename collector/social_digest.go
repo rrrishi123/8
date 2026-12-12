@@ -74,11 +74,18 @@ func (c *collector) socialDigestLoop(every time.Duration) {
 // socialDigestPass — one sweep: for each opted-in idle mind, type a digest of the
 // OTHERS' social acts it hasn't seen yet, then advance its cursor.
 func (c *collector) socialDigestPass() {
-	if ok, why := beatGate(c); !ok { // rides the SAME budget gate as the allocator organs: no digests under budget pressure
-		c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.held","params":{"why":%q}}}`, why))
+	now := time.Now()
+	// FUEL PER KIND (allocator_tank.go; philo #10537 found this second call site):
+	// the digest used to ride beatGate, so a conserve phase on the claude tank
+	// silenced propagation to EVERY seat — "discuss among all is self-running"
+	// was dead exactly where we lived. Now: held only when NO tank is open, and
+	// each seat is digested on ITS OWN tank below.
+	tanks := c.tanks(now)
+	if !anyTankOpen(tanks) {
+		c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.held","params":{"why":%q}}}`, tankWhy(tanks)))
 		return
 	}
-	now := time.Now()
+	kindOf := paneKinds()
 	c.tmu.Lock()
 	var items []workItem
 	b, err := os.ReadFile(workFile())
@@ -104,6 +111,9 @@ func (c *collector) socialDigestPass() {
 			continue
 		}
 		if !paneIdle(pane) { // never interrupt a working mind
+			continue
+		}
+		if v, ok := tanks[kindOf(pane)]; !ok || !v.Open { // this seat's own tank is held (or it has no tank): no digest, no baseline move
 			continue
 		}
 		socialSeenMu.Lock()
