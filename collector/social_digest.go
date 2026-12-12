@@ -64,6 +64,10 @@ func (c *collector) socialDigestLoop(every time.Duration) {
 	if every <= 0 {
 		return
 	}
+	socialKickMu.Lock()
+	socialKickOn = true // write-triggered passes ride the same switch (social_dispatch.go)
+	socialKickMu.Unlock()
+	go c.idleWatchLoop(idleWatchEvery) // busy→idle delivers at once (social_dispatch.go)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for range t.C {
@@ -85,6 +89,7 @@ func (c *collector) socialDigestPass() {
 		c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.held","params":{"why":%q}}}`, tankWhy(tanks)))
 		return
 	}
+	socialSeenLoad() // cursors survive a restart (social_dispatch.go)
 	kindOf := paneKinds()
 	c.tmu.Lock()
 	var items []workItem
@@ -100,47 +105,10 @@ func (c *collector) socialDigestPass() {
 	}
 	latest := events[len(events)-1].TS
 	for _, m := range filterAllowed(c.resolveMinds(false), loadAllowlist()) {
-		pane := m.Pane
-		if pane == "" {
+		if v, ok := tanks[kindOf(m.Pane)]; !ok || !v.Open { // this seat's own tank is held (or it has no tank): no digest, no baseline move (#80)
 			continue
 		}
-		socialSeenMu.Lock()
-		last := socialLast[pane]
-		socialSeenMu.Unlock()
-		if !socialDue(last, now, socialMinGap) { // at most one digest per gap per pane
-			continue
-		}
-		if !paneIdle(pane) { // never interrupt a working mind
-			continue
-		}
-		if v, ok := tanks[kindOf(pane)]; !ok || !v.Open { // this seat's own tank is held (or it has no tank): no digest, no baseline move
-			continue
-		}
-		socialSeenMu.Lock()
-		since, seen := socialSeen[pane]
-		socialSeenMu.Unlock()
-		if !seen { // first sight: baseline to now, never dump the whole history
-			socialSeenMu.Lock()
-			socialSeen[pane] = latest
-			socialSeenMu.Unlock()
-			continue
-		}
-		msg, cursor, n := socialDigestFor(events, since, selfLabels(m), 6)
-		if n == 0 {
-			if cursor != since {
-				socialSeenMu.Lock()
-				socialSeen[pane] = cursor
-				socialSeenMu.Unlock()
-			}
-			continue
-		}
-		if sendToPane(pane, msg, nil) { // bracketed-paste, idle-guarded single throat
-			socialSeenMu.Lock()
-			socialSeen[pane] = cursor
-			socialLast[pane] = now
-			socialSeenMu.Unlock()
-			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.digest","params":{"pane":%q,"n":%d}}}`, pane, n))
-		}
+		c.digestOne(m, events, latest, now) // busy → held + inbox offer; idle → typed + cursor advanced (social_dispatch.go)
 	}
 }
 
