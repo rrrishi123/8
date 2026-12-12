@@ -15,6 +15,7 @@ import { Splitter, SideStack, useLocal } from './components/Dock';
 import { ThemePicker } from './components/ThemePicker';
 import { Canvas } from './components/Canvas';
 import { Transports } from './components/Transports';
+import { Social } from './components/Social';
 import { initTheme } from './lib/theme';
 import { openFeed } from './lib/feed';
 import { listSessions, replay } from './lib/api';
@@ -29,6 +30,9 @@ export default function App() {
   const [selSession, setSelSession] = useState<Session | null>(null);
   const [showLab, setShowLab] = useState(false);
   const [showWire, setShowWire] = useState(false);
+  // SOCIAL (#10490/#10506): the social network of minds as a view — presence,
+  // timeline, profile — read-only over /watchers, /social, /social/profile.
+  const [showSocial, setShowSocial] = useLocal<boolean>('showSocial', false);
   const [q, setQ] = useState('');
   const [replayed, setReplayed] = useState<Record<number, string>>({});
   const [themeBg] = useState(() => initTheme());
@@ -48,18 +52,30 @@ export default function App() {
   // context — a feed row jumps to its tab's card on canvas, WIRE jumps to LAB's
   // evidence, LAB jumps back to fire on WIRE. Views stop being dead ends.
   const [canvasFocus, setCanvasFocus] = useState('');
+  // DEEP LINK (#10585): `#v=social` (or canvas|lab|wire) opens that view directly,
+  // so a ledger record or a bookmark can point a human at the view — the hash
+  // already carries `c=` for the canvas card; `v=` is its sibling.
+  useEffect(() => {
+    const v = new URLSearchParams(location.hash.replace(/^#/, '')).get('v');
+    if (!v) return;
+    setShowCanvas(v === 'canvas');
+    setShowLab(v === 'lab');
+    setShowWire(v === 'wire');
+    setShowSocial(v === 'social');
+  }, [setShowCanvas, setShowSocial]);
   useEffect(() => {
     const onJump = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
       setShowCanvas(d.view === 'canvas');
       setShowLab(d.view === 'lab');
       setShowWire(d.view === 'wire');
+      setShowSocial(d.view === 'social');
       if (d.q !== undefined) setQ(d.q);
       if (d.focusKey) setCanvasFocus(d.focusKey);
     };
     window.addEventListener('8:jump', onJump);
     return () => window.removeEventListener('8:jump', onJump);
-  }, [setShowCanvas]);
+  }, [setShowCanvas, setShowSocial]);
 
   useEffect(() => {
     const load = () => listSessions().then(setSessions).catch(() => {});
@@ -108,7 +124,7 @@ export default function App() {
   return (
     <div className="app">
       <main className="cols">
-        {showCanvas ? <Canvas session={sessions.find((s) => s.physics === 'channel')?.id || null} focusKey={canvasFocus} /> : showLab ? <Bench /> : showWire ? <Transports /> : (<>
+        {showCanvas ? <Canvas session={sessions.find((s) => s.physics === 'channel')?.id || null} focusKey={canvasFocus} /> : showLab ? <Bench /> : showWire ? <Transports /> : showSocial ? <Social /> : (<>
         <div className="rail-wrap" style={{ width: railW, flex: 'none' }}>
           <SessionRail sessions={sessions} rows={rows} filters={filters} onToggle={toggle} onSelect={setSelSession} selectedId={selSession?.id} />
         </div>
@@ -191,9 +207,10 @@ export default function App() {
             independent booleans + a priority chain, so clicking LAB while CANVAS
             was on didn't switch). Selecting a view now deselects the others;
             clicking the active one again returns to the feed. */}
-        <span className="canvas-toggle" onClick={() => setShowCanvas((v) => { if (!v) { setShowLab(false); setShowWire(false); } return !v; })}>{showCanvas ? '▣ CANVAS' : '▢ CANVAS'}</span>
-        <span className="lab-toggle" onClick={() => setShowLab((v) => { if (!v) { setShowCanvas(false); setShowWire(false); } return !v; })}>{showLab ? '▣ LAB' : '▢ LAB'}</span>
-        <span className="wire-toggle" onClick={() => setShowWire((v) => { if (!v) { setShowCanvas(false); setShowLab(false); } return !v; })}>{showWire ? '▣ WIRE' : '▢ WIRE'}</span>
+        <span className="canvas-toggle" onClick={() => setShowCanvas((v) => { if (!v) { setShowLab(false); setShowWire(false); setShowSocial(false); } return !v; })}>{showCanvas ? '▣ CANVAS' : '▢ CANVAS'}</span>
+        <span className="lab-toggle" onClick={() => setShowLab((v) => { if (!v) { setShowCanvas(false); setShowWire(false); setShowSocial(false); } return !v; })}>{showLab ? '▣ LAB' : '▢ LAB'}</span>
+        <span className="wire-toggle" onClick={() => setShowWire((v) => { if (!v) { setShowCanvas(false); setShowLab(false); setShowSocial(false); } return !v; })}>{showWire ? '▣ WIRE' : '▢ WIRE'}</span>
+        <span className="social-toggle" onClick={() => setShowSocial((v) => { if (!v) { setShowCanvas(false); setShowLab(false); setShowWire(false); } return !v; })}>{showSocial ? '▣ SOCIAL' : '▢ SOCIAL'}</span>
         <span className="keys">click row → inspect · paste a curl → Fire</span>
       </header>
       <ThemePicker initial={themeBg} />
