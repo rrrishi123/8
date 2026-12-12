@@ -59,9 +59,9 @@ build_one() { # arm name mainpath os arch
   local ld="-s -w"
   [ "$arm" = "8" ] && ld="$ld -X main.buildSHA=$sha"
   if [ "$arm" = "8" ]; then
-    (cd "$src/collector" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$out" .)
+    (cd "$src/collector" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$ld" -o "$out" .)
   else
-    (cd "$src" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$out" "$main")
+    (cd "$src" && GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$ld" -o "$out" "$main")
   fi
   echo "  built $arm/${name}-${os}-${arch} @$sha"
 }
