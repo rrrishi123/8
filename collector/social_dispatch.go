@@ -46,7 +46,7 @@ var (
 )
 
 const (
-	socialKickGap   = 2 * time.Second // debounce for write-triggered passes
+	socialKickGap   = 5 * time.Second // debounce for write-triggered passes (sibling-1 #10668: a ring burst must not scan every 2s)
 	socialOfferKind = "social"
 )
 

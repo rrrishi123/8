@@ -99,10 +99,10 @@ func TestKickDue(t *testing.T) {
 	if !kickDue(time.Time{}, now, socialKickGap) {
 		t.Fatal("first kick must be due")
 	}
-	if kickDue(now.Add(-time.Second), now, socialKickGap) {
+	if kickDue(now.Add(-socialKickGap+time.Second), now, socialKickGap) {
 		t.Fatal("kick inside the gap must be debounced")
 	}
-	if !kickDue(now.Add(-3*time.Second), now, socialKickGap) {
+	if !kickDue(now.Add(-socialKickGap-time.Second), now, socialKickGap) {
 		t.Fatal("kick after the gap must be due")
 	}
 }
