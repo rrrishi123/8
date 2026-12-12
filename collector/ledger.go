@@ -1420,6 +1420,7 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeWork(items)
+		c.socialKick() // #10658: a new record reaches whoever is idle now; the tick remains the catch-up
 		// LEAN ACK (#278, #313) — a POST returns the affected count AND the affected
 		// item's id, NOT the whole 164KB ledger. id is TOLD, never inferred from n
 		// (id=n is a coincidence that dies on first deletion); id=0 = nothing matched.
