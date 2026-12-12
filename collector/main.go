@@ -127,6 +127,7 @@ type collector struct {
 
 	hfMu            sync.Mutex // "you are here" — the human's own foreground tab (distinct from agent focus)
 	humanForeground string
+	humanView       humanView // what the human is LOOKING AT in the cockpit — its own report (focus_human.go)
 
 	// FIREFOX STREAM (the efficient, leak-free path): the HiddenFrame driver POSTs
 	// WebM clusters to /fxchunk; the collector relays them to the cockpit's MSE via
@@ -262,23 +263,31 @@ func (c *collector) handleFocus(w http.ResponseWriter, r *http.Request) {
 		// by setting 8's focus to a context WITHOUT driving it — the cockpit already
 		// polls /focus and heroes the focused card, so a POST pins the human's gaze on
 		// exactly one card. This is 8 pointing the human, not just following an agent.
-		var in struct{ Session, Context string }
+		var in struct {
+			Session, Context string
+			HumanView        *humanView `json:"human_view"` // the cockpit REPORTING the human's view (focus_human.go) — not a command
+		}
 		json.NewDecoder(r.Body).Decode(&in)
-		if in.Context == "" {
-			in.Context = r.URL.Query().Get("context")
+		if in.HumanView != nil {
+			hv := c.setHumanView(*in.HumanView)
+			c.publish(fmt.Sprintf(`{"session":"chrome","origin":"COLLECTOR","frame":{"method":"human.view","params":{"view":%q,"selection":%q,"tab":%q,"seq":%d}}}`, hv.View, hv.Selection, hv.Tab, hv.Seq))
+		} else {
+			if in.Context == "" {
+				in.Context = r.URL.Query().Get("context")
+			}
+			if in.Session == "" {
+				in.Session = r.URL.Query().Get("session")
+			}
+			if in.Session == "" {
+				in.Session = "chrome"
+			}
+			if in.Context == "" {
+				http.Error(w, `{"error":"need context (the card to point the human at) or human_view (the cockpit's report)"}`, http.StatusBadRequest)
+				return
+			}
+			c.setFocus(in.Session, in.Context)
+			c.record(reqRec{TS: nowNano(), Physics: "call", Session: in.Session, Method: "focus.point", URL: in.Context, Status: 200, Actor: actorOf(r, "")})
 		}
-		if in.Session == "" {
-			in.Session = r.URL.Query().Get("session")
-		}
-		if in.Session == "" {
-			in.Session = "chrome"
-		}
-		if in.Context == "" {
-			http.Error(w, `{"error":"need context (the card to point the human at)"}`, http.StatusBadRequest)
-			return
-		}
-		c.setFocus(in.Session, in.Context)
-		c.record(reqRec{TS: nowNano(), Physics: "call", Session: in.Session, Method: "focus.point", URL: in.Context, Status: 200, Actor: actorOf(r, "")})
 	}
 	c.focusMu.Lock()
 	s, ctx, seq := c.focusSession, c.focusContext, c.focusSeq
@@ -288,8 +297,13 @@ func (c *collector) handleFocus(w http.ResponseWriter, r *http.Request) {
 	c.hfMu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	// human_here = the human's OWN foreground tab ("you are here"); context = where 8
-	// is pointing the gaze (the hero). Three attention layers in one reply.
-	json.NewEncoder(w).Encode(map[string]any{"session": s, "context": ctx, "seq": seq, "human_here": hf})
+	// is pointing the gaze (the hero); human_view = what the human is looking at
+	// INSIDE the cockpit, by the cockpit's own report. Four attention layers in one reply.
+	out := map[string]any{"session": s, "context": ctx, "seq": seq, "human_here": hf}
+	if hv, ok := c.getHumanView(); ok {
+		out["human_view"] = hv
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 func newCollector(brokers []broker) *collector {
