@@ -226,3 +226,44 @@ func (c *collector) digestOne(m mindView, events []socialEvent, latest string, n
 	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.digest","params":{"pane":%q,"n":%d}}}`, pane, n))
 	return true, 0
 }
+
+// IDLE-TRANSITION DELIVERY (philo #10661 B): the write-kick covers the moment a
+// record lands; a mind that goes idle three minutes later still waited for the
+// five-minute tick. idleWatchLoop polls only the SCREEN of each opted-in mind
+// (capture-pane: cheap) every idleWatchEvery — never the ledger, which is the
+// parse-per-tick shape that wedged the hub (#10635) — and on a busy→idle
+// transition runs ONE full pass, so the mind's backlog is typed the moment it is
+// free. idleTransitions is pure and tested.
+const idleWatchEvery = 30 * time.Second
+
+func idleTransitions(prev, now map[string]bool) []string {
+	var out []string
+	for pane, idle := range now {
+		if idle && !prev[pane] {
+			out = append(out, pane)
+		}
+	}
+	return out
+}
+
+func (c *collector) idleWatchLoop(every time.Duration) {
+	if every <= 0 {
+		return
+	}
+	prev := map[string]bool{}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for range t.C {
+		cur := map[string]bool{}
+		for _, m := range filterAllowed(c.resolveMinds(false), loadAllowlist()) {
+			if m.Pane != "" {
+				cur[m.Pane] = digestIdle(m.Pane)
+			}
+		}
+		if woke := idleTransitions(prev, cur); len(woke) > 0 {
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"social.idle","params":{"panes":%q}}}`, fmt.Sprint(woke)))
+			c.socialDigestPass()
+		}
+		prev = cur
+	}
+}

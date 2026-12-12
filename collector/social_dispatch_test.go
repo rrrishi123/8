@@ -106,3 +106,16 @@ func TestKickDue(t *testing.T) {
 		t.Fatal("kick after the gap must be due")
 	}
 }
+
+func TestIdleTransitions(t *testing.T) {
+	prev := map[string]bool{"%12": false, "%13": true, "%82": false}
+	now := map[string]bool{"%12": true, "%13": true, "%82": false, "%83": true}
+	got := idleTransitions(prev, now)
+	want := map[string]bool{"%12": true, "%83": true} // busy→idle, and a newly seen idle pane; %13 stayed idle, %82 stayed busy
+	if len(got) != 2 || !want[got[0]] || !want[got[1]] {
+		t.Fatalf("idleTransitions = %v, want %%12 and %%83", got)
+	}
+	if n := len(idleTransitions(now, now)); n != 0 {
+		t.Fatalf("no change must yield no transitions, got %d", n)
+	}
+}

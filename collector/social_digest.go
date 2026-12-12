@@ -67,6 +67,7 @@ func (c *collector) socialDigestLoop(every time.Duration) {
 	socialKickMu.Lock()
 	socialKickOn = true // write-triggered passes ride the same switch (social_dispatch.go)
 	socialKickMu.Unlock()
+	go c.idleWatchLoop(idleWatchEvery) // busy→idle delivers at once (social_dispatch.go)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for range t.C {
