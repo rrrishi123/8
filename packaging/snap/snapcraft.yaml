@@ -11,9 +11,11 @@
 #   attaches to browser brokers on the host. Under strict confinement it would boot
 #   blind (witness-only) on every host; classic lets it see what it exists to see.
 #   Classic needs store approval for publication; --dangerous --classic installs locally.
-# - The daemon runs with HOME=$SNAP_COMMON so the ledger (~/.8) PERSISTS across
-#   `snap refresh` — the live-update property asked for in ledger #10638: refresh the
-#   collector while minds keep running, lose no record.
+# - The daemon is a USER daemon (daemon-scope: user) bound to 127.0.0.1: it runs as
+#   the user whose tmux panes it witnesses (a root daemon could see none of them), and
+#   under classic confinement it inherits the real $HOME, so the ledger (~/.8)
+#   PERSISTS across `snap refresh` — the live-update property asked for in ledger
+#   #10638: refresh the collector while minds keep running, lose no record.
 # - override-build runs the same stamped recipe as build.sh / release-assets.sh
 #   (CGO_ENABLED=0 -trimpath -buildvcs=false -X main.buildSHA), so a snap-installed
 #   collector self-attests its build on /peers instead of "unstamped".
@@ -53,8 +55,12 @@ apps:
   eight-collector:
     command: bin/eight-collector
   collector:
-    command: bin/eight-collector -listen :7070
+    # Loopback by default: a witness on *:7070 is an unauthenticated LAN endpoint.
+    command: bin/eight-collector -listen 127.0.0.1:7070
     daemon: simple
-    restart-condition: on-failure
-    environment:
-      HOME: $SNAP_COMMON
+    # A USER daemon (snapd user daemons; may need `snap set system
+    # experimental.user-daemons=true` on older snapd): the witness must run as the
+    # user whose tmux panes it watches, and with classic confinement it inherits the
+    # real $HOME, so the ledger in ~/.8 survives `snap refresh` naturally.
+    daemon-scope: user
+    restart-condition: always
