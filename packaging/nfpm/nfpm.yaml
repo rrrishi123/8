@@ -29,8 +29,10 @@ contents:
     dst: /usr/bin/eight-collector
     file_info:
       mode: 0755
+  # A USER unit (systemctl --user): the witness must run as the user whose tmux
+  # panes it watches; a root system service would see none of them.
   - src: ./eight-collector.service
-    dst: /lib/systemd/system/eight-collector.service
+    dst: /usr/lib/systemd/user/eight-collector.service
     file_info:
       mode: 0644
 scripts:

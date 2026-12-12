@@ -1,5 +1,5 @@
 #!/bin/sh
-# eight-collector preremove: stop + disable the witness before the binary goes.
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  systemctl disable --now eight-collector.service || true
-fi
+# eight-collector preremove. The service is a per-user unit; a root prerm cannot
+# address user sessions. Users stop it themselves first if they want a clean exit:
+#   systemctl --user disable --now eight-collector
+exit 0
