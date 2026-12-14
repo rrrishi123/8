@@ -22,20 +22,42 @@
 # Anything else is RED, and the gate prints WHY, so the red is refutable.
 #
 # Usage: scripts/merge-gate.sh <repo> <pr> [collector_url]
+#   MERGE_GATE_NO_GH=1 scripts/merge-gate.sh rrrishi123/8 28   # public-API path, no gh needed
 #   scripts/merge-gate.sh rrrishi123/8 28
 set -euo pipefail
 REPO="${1:?repo e.g. rrrishi123/8}"; PR="${2:?pr number}"
 COLLECTOR="${3:-http://127.0.0.1:7070}"
 NEED="${MERGE_GATE_NEED:-2}"
 
-head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
+# gh when present (and not disabled); else the PUBLIC GitHub API, so a presser
+# whose gh is scoped to another account — or has no gh — can still run the gate
+# on a public repo. MERGE_GATE_NO_GH=1 forces the API path (also how it is tested).
+if [ -z "${MERGE_GATE_NO_GH:-}" ] && command -v gh >/dev/null 2>&1; then
+  head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
+  mergeable=$(gh pr view "$PR" --repo "$REPO" --json mergeable -q .mergeable)
+  # 1. CI — all pass, none fail
+  checks=$(gh pr checks "$PR" --repo "$REPO" 2>/dev/null || true)
+  fails=$(printf '%s\n' "$checks" | grep -ciE $'\tfail' || true)
+  passes=$(printf '%s\n' "$checks" | grep -ciE $'\tpass' || true)
+else
+  api="https://api.github.com/repos/$REPO"
+  pr_json=$(curl -sS -H 'Accept: application/vnd.github+json' "$api/pulls/$PR")
+  head=$(printf '%s' "$pr_json" | python3 -c 'import sys,json; print(json.load(sys.stdin)["head"]["sha"])')
+  # GitHub: mergeable true/false/null(not computed yet) → the gh vocabulary
+  mergeable=$(printf '%s' "$pr_json" | python3 -c 'import sys,json; m=json.load(sys.stdin).get("mergeable"); print("MERGEABLE" if m is True else "CONFLICTING" if m is False else "UNKNOWN")')
+  # 1. CI — latest run per check name on the head sha; success=pass, failure-class=fail
+  ci=$(curl -sS -H 'Accept: application/vnd.github+json' "$api/commits/$head/check-runs?per_page=100" | python3 -c '
+import sys,json
+runs=json.load(sys.stdin).get("check_runs",[])
+latest={}
+for r in sorted(runs,key=lambda r:r.get("started_at") or ""):
+    latest[r["name"]]=r.get("conclusion")
+p=sum(1 for c in latest.values() if c=="success")
+f=sum(1 for c in latest.values() if c in ("failure","timed_out","cancelled","action_required","startup_failure"))
+print(p,f)')
+  passes=${ci% *}; fails=${ci#* }
+fi
 short=${head:0:7}
-mergeable=$(gh pr view "$PR" --repo "$REPO" --json mergeable -q .mergeable)
-
-# 1. CI — all pass, none fail
-checks=$(gh pr checks "$PR" --repo "$REPO" 2>/dev/null || true)
-fails=$(printf '%s\n' "$checks" | grep -ciE $'\tfail' || true)
-passes=$(printf '%s\n' "$checks" | grep -ciE $'\tpass' || true)
 
 # 2. Grounded quorum — agrees citing CURRENT head short-sha, distinct non-author
 #    witnessed actors. The collector is the witness; we read its record, not prose.
@@ -55,7 +77,10 @@ good=set()
 for x in w:
     tx=str(x.get("text","")); by=str(x.get("by",""))
     # must be a firsthand CHECKED AGREE, on THIS pr, citing the CURRENT head sha
-    if "AGREE" in tx.upper() and ("CHECKED" in tx.upper() or "firsthand" in tx.lower()):
+    # a verdict counts only if it is an AGREE and not a DISAGREE/HOLD/withdrawal:
+    # "AGREE" in "DISAGREE" is the forge this gate exists to refuse (#10834 adoption)
+    up=tx.upper()
+    if re.search(r"\bAGREE\b",up) and not re.search(r"DISAGREE|NOT YET|WITHDRAW|VOID|RECUSE|HOLD",up) and ("CHECKED" in up or "firsthand" in tx.lower()):
         if re.search(r"#%s\b"%pr,tx) and short in tx:         # sha-bound to current head
             a=actor(by)
             if a!=prop: good.add(a)                           # non-author
