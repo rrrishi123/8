@@ -131,7 +131,7 @@ func (c *collector) handleCompose(w http.ResponseWriter, r *http.Request) {
 	if dir == "." || dir == "" {
 		// derive the claude-projects dir from the cwd (abs path → dashes), never a hardcoded user
 		enc := strings.NewReplacer("/", "-", ".", "-").Replace(req.Cwd)
-		dir = filepath.Join(os.ExpandEnv("$HOME/.claude/projects"), enc)
+		dir = filepath.Join(claudePath("projects"), enc)
 	}
 	path := filepath.Join(dir, newID+".jsonl")
 

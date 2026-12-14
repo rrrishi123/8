@@ -286,7 +286,7 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if err != nil {
 		return "", time.Time{}
 	}
-	projDir := os.ExpandEnv("$HOME/.claude/projects/") + projectDirFor(strings.TrimSpace(string(cwdb)))
+	projDir := claudePath("projects") + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
 	return paneJsonl(tb, pane, projDir)
 }
 
@@ -401,7 +401,7 @@ func jsonlCandidatesForUUID(uuid string) []string {
 	if uuid == "" {
 		return nil
 	}
-	hits, _ := filepath.Glob(os.ExpandEnv("$HOME/.claude/projects/*/") + uuid + ".jsonl")
+	hits, _ := filepath.Glob(filepath.Join(claudePath("projects"), "*", uuid+".jsonl"))
 	if len(hits) == 0 {
 		hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
 	}
@@ -598,9 +598,19 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	seenUUID := map[string]bool{}
 	out := []row{}
 	panes := tmuxPanes()
+	// The account lives on the claude PROCESS's env, which is the pane pid only
+	// when claude IS the pane (a succession seat); under a shell it is the child.
+	// Read it from the --resume carrier the scan found, falling back to the pane.
+	carriers := paneCarriers()
+	seatPid := func(paneID string) string {
+		if c := carriers[pidOf[paneID]]; c != "" {
+			return c
+		}
+		return pidOf[paneID]
+	}
 	var pids []string
 	for _, p := range panes {
-		if pid := pidOf[p.ID]; pid != "" {
+		if pid := seatPid(p.ID); pid != "" {
 			pids = append(pids, pid)
 		}
 	}
@@ -613,7 +623,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		}
 		acct := ""
 		if uuid != "" { // only a mind's seat carries an account; shells and pilots do not
-			acct = accounts[pidOf[p.ID]]
+			acct = accounts[seatPid(p.ID)]
 		}
 		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct})
 	}
@@ -627,13 +637,35 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"identity": out, "n": len(out), "note": "derived live; names are self-declared (POST /identity), never stored"})
 }
 
-// paneUUIDs — pane_pid -> claude session uuid, one ps scan: any child whose
-// args carry `--resume <uuid>` binds that uuid to its parent pid (the pane).
+// paneUUIDs — pane_pid -> claude session uuid, one ps scan: a process whose
+// session file or args carry `--resume <uuid>` binds that uuid to ITSELF and
+// to its parent pid. Both, because a pane is either a shell whose CHILD is
+// claude (bind lands on the parent) or claude ITSELF with the tmux server as
+// parent (the fedB succession seats, higgs #10913) — binding only the parent
+// lost the second shape on the tmux server pid.
 func paneUUIDsScan() map[string]string {
-	out := map[string]string{}
 	ps, err := exec.Command("ps", "-eo", "pid,ppid,args").Output()
 	if err != nil {
-		return out
+		return map[string]string{}
+	}
+	uuids, carriers := parsePaneUUIDs(string(ps), sessionIDFor)
+	puCarriers = carriers
+	return uuids
+}
+
+// parsePaneUUIDs — PURE: `ps -eo pid,ppid,args` text -> (pid -> uuid, pid -> carrier
+// pid). The carrier is the claude process that owns the uuid; its env holds the
+// account (identity_account.go). sessionFor resolves a pid's live session file.
+func parsePaneUUIDs(ps string, sessionFor func(pid string) string) (map[string]string, map[string]string) {
+	out := map[string]string{}
+	carriers := map[string]string{}
+	bind := func(pid, ppid, sid string) {
+		out[pid] = sid
+		carriers[pid] = pid
+		if ppid != "" && ppid != "1" {
+			out[ppid] = sid
+			carriers[ppid] = pid
+		}
 	}
 	parents := map[string]string{}
 	for _, line := range strings.Split(string(ps), "\n") {
@@ -659,8 +691,8 @@ func paneUUIDsScan() map[string]string {
 		// 2026-09-15: the CLI's own session file is authoritative — argv's
 		// --resume goes STALE after /clear (the process mints a new session id
 		// but keeps its argv), and a fresh `claude` has no --resume at all.
-		if sid := sessionIDFor(pid); sid != "" {
-			out[ppid] = sid
+		if sid := sessionFor(pid); sid != "" {
+			bind(pid, ppid, sid)
 			continue
 		}
 		i := strings.Index(line, "--resume")
@@ -669,16 +701,16 @@ func paneUUIDsScan() map[string]string {
 		}
 		rest := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(line[i:], "--resume="), "--resume"))
 		if len(rest) > 0 && len(rest[0]) >= 32 {
-			out[ppid] = rest[0]
+			bind(pid, ppid, rest[0])
 		}
 	}
-	return out
+	return out, carriers
 }
 
-// sessionIDFor — ~/.claude/sessions/<pid>.json {pid, sessionId, tmux, ...} is
+// sessionIDFor — <config dir>/sessions/<pid>.json {pid, sessionId, tmux, ...} is
 // written by Claude Code for each live interactive process. Blank if absent.
 func sessionIDFor(pid string) string {
-	b, err := os.ReadFile(os.ExpandEnv("$HOME/.claude/sessions/") + pid + ".json")
+	b, err := os.ReadFile(filepath.Join(claudePath("sessions"), pid+".json"))
 	if err != nil {
 		return ""
 	}
@@ -785,7 +817,22 @@ var (
 	puMu  sync.Mutex
 	puAt  time.Time
 	puOut map[string]string
+	// puCarriers — pid -> the claude pid that owns that pid's uuid (same scan).
+	puCarriers map[string]string
 )
+
+// paneCarriers — pid -> carrier claude pid, from the same cached scan as
+// paneUUIDs (never a second ps). The carrier's env is where the account lives.
+func paneCarriers() map[string]string {
+	paneUUIDs() // refresh the cache on the same TTL
+	puMu.Lock()
+	defer puMu.Unlock()
+	out := make(map[string]string, len(puCarriers))
+	for k, v := range puCarriers {
+		out[k] = v
+	}
+	return out
+}
 
 func paneUUIDs() map[string]string {
 	puMu.Lock()
