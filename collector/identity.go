@@ -286,14 +286,12 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if err != nil {
 		return "", time.Time{}
 	}
-	// own root first; fall back to the default root only when ours lacks the dir
-	projDir := ""
-	for _, root := range claudePaths("projects") {
-		projDir = root + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
-		if st, err := os.Stat(projDir); err == nil && st.IsDir() {
-			break
-		}
-	}
+	// Own root ONLY (sibling-1 #10920): transcripts are matched by uuid or by
+	// content, and a ring twin shares both with its account-A copy (resumed
+	// from a snapshot of the same file), so a cross-root fallback here would
+	// return the WRONG TWIN's transcript. pid-keyed lookups (sessionIDFor) may
+	// fall back; uuid/content-keyed ones never do.
+	projDir := claudePath("projects") + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
 	return paneJsonl(tb, pane, projDir)
 }
 
@@ -408,13 +406,9 @@ func jsonlCandidatesForUUID(uuid string) []string {
 	if uuid == "" {
 		return nil
 	}
-	var hits []string
-	for _, root := range claudePaths("projects") { // own account's root first, default root as fallback
-		hits, _ = filepath.Glob(filepath.Join(root, "*", uuid+".jsonl"))
-		if len(hits) > 0 {
-			break
-		}
-	}
+	// uuid-keyed: the hub's OWN root only, never the default root — the same
+	// uuid under another account is the other twin (sibling-1 #10920).
+	hits, _ := filepath.Glob(filepath.Join(claudePath("projects"), "*", uuid+".jsonl"))
 	if len(hits) == 0 {
 		hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
 	}

@@ -62,13 +62,40 @@ func TestSessionIDForRootsAndFallback(t *testing.T) {
 	if sessionIDFor("100") != "00000000-0000-4000-8000-000000000100" {
 		t.Fatalf("fallback: %q", sessionIDFor("100"))
 	}
-	// transcript glob follows the same order
-	pd := filepath.Join(work, "projects", "-x")
-	os.MkdirAll(pd, 0o755)
-	os.WriteFile(filepath.Join(pd, "00000000-0000-4000-8000-000000000200.jsonl"), []byte("{}\n"), 0o644)
-	canon, _ := filepath.EvalSymlinks(work) // candidates are symlink-resolved (canonicalUnique)
-	if c := jsonlCandidatesForUUID("00000000-0000-4000-8000-000000000200"); len(c) != 1 || !strings.HasPrefix(c[0], canon) {
-		t.Fatalf("own-root glob: %v", c)
+}
+
+// uuid-keyed lookups NEVER fall back across roots (sibling-1 #10920): a ring
+// twin shares its uuid with the account-A copy, so the other root's hit is the
+// other twin's transcript. Two roots each holding <uuid>.jsonl: the hub's own
+// root wins and the other is never returned; when the own root lacks it, the
+// answer is nothing — not the other twin.
+func TestTranscriptLookupOwnRootOnly(t *testing.T) {
+	home := isolateHome(t, t.TempDir())
+	work := filepath.Join(home, ".claude-work")
+	const shared = "00000000-0000-4000-8000-000000000300"
+	const aOnly = "00000000-0000-4000-8000-000000000301"
+	for _, root := range []string{filepath.Join(home, ".claude"), work} {
+		pd := filepath.Join(root, "projects", "-x")
+		os.MkdirAll(pd, 0o755)
+		os.WriteFile(filepath.Join(pd, shared+".jsonl"), []byte("{}\n"), 0o644)
+	}
+	os.WriteFile(filepath.Join(home, ".claude", "projects", "-x", aOnly+".jsonl"), []byte("{}\n"), 0o644)
+	canonWork, _ := filepath.EvalSymlinks(work) // candidates are symlink-resolved (canonicalUnique)
+	canonHome, _ := filepath.EvalSymlinks(home)
+	// account-B hub: own root's copy, and only it
+	t.Setenv("CLAUDE_CONFIG_DIR", work)
+	c := jsonlCandidatesForUUID(shared)
+	if len(c) != 1 || !strings.HasPrefix(c[0], canonWork) {
+		t.Fatalf("B hub, shared uuid: %v", c)
+	}
+	if c := jsonlCandidatesForUUID(aOnly); len(c) != 0 {
+		t.Fatalf("B hub fell back to A's twin: %v", c)
+	}
+	// default-root hub: A's copy, never B's
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	c = jsonlCandidatesForUUID(shared)
+	if len(c) != 1 || !strings.HasPrefix(c[0], filepath.Join(canonHome, ".claude")) {
+		t.Fatalf("A hub, shared uuid: %v", c)
 	}
 }
 

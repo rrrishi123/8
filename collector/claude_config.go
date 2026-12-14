@@ -32,8 +32,11 @@ func claudePath(rel string) string { return filepath.Join(claudeConfigDir(), rel
 
 // claudeRoots — the hub's own root FIRST, then the default root as a fallback
 // (pmf #10917): a mixed-account socket degrades to today's behaviour, never to
-// nothing. Deduped when they are the same directory. READ paths only; writes
-// (compose.go) go to the hub's own root.
+// nothing. Deduped when they are the same directory. For PID-KEYED reads only
+// (sessions/<pid>.json): pids are unique per host, so a cross-root hit is the
+// right process or nothing. UUID- or content-keyed reads (projects/) must use
+// claudePath() alone — the same uuid under the other root is the other twin
+// (sibling-1 #10920). Writes (compose.go) go to the hub's own root.
 func claudeRoots() []string {
 	own := claudeConfigDir()
 	def := filepath.Join(os.Getenv("HOME"), ".claude")
