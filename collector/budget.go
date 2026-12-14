@@ -316,14 +316,49 @@ func ensureStreamDir() string {
 // BODY carries it, and the tap wrote each copy to disk. A witness that logs
 // bodies must be blind to key shapes — what must be witnessed must never be
 // secret. The pattern must stay in sync with TestTapScrubPattern.
+// tapVersion stamps each installed wrapper so /panes/tap can tell an old
+// (pre-#65, verbatim-body) wrapper from the current one.
+const tapVersion = "2"
+
+// tapUnwrapJS — run before a forced re-tap: restore the fetch the current
+// wrapper saved on __tapOrig and drop __tap so tapJS installs fresh. A wrapper
+// installed before __tapOrig existed cannot be removed from outside its closure
+// (its original fetch is unreachable), so the unwrap REFUSES rather than stack
+// a second wrapper on top of a verbatim-logging one; that pane needs a restart.
+const tapUnwrapJS = `(() => {
+  if (!globalThis.__tap) return 'none';
+  if (!globalThis.__tapOrig) return 'refused: wrapper v' + (globalThis.__tap.v || '1') + ' has no original-fetch handle; restart the pane to drop it';
+  globalThis.fetch = globalThis.__tapOrig; globalThis.__tapOrig = undefined;
+  const v = globalThis.__tap.v || '1'; globalThis.__tap = undefined; return 'unwrapped v' + v;
+})()`
+
+// tapScrubJS — the redaction core of tapJS, a separate const so a test can
+// execute it under node (tapJS itself needs Bun.file). Two layers, both biased
+// toward redaction:
+//
+//	shape: any provider-key-shaped token (the pattern TestTapJSCarriesScrub
+//	       pins) anywhere in a body -> '<redacted secret>' (#65);
+//	echo:  every header VALUE redact() hid (key/auth/token/cookie, 16+ chars,
+//	       'Bearer ' stripped) is also removed wherever it appears in a body,
+//	       so a bearer token or cookie that is not Anthropic-shaped cannot
+//	       leak through the body either.
+//
+// scrub() is also applied to SSE response chunks before the tee writes them: a
+// model that echoes a secret from its context would otherwise land it in
+// <pid>.sse. Residual, stated: a secret split across two SSE chunks survives.
+const tapScrubJS = `
+  const SECRET_MIN = 16, secrets = new Set();
+  const redact = (h) => { const o = {}; for (const [k, v] of h) { if (/key|auth|token|cookie/i.test(k)) { const sv = String(v).replace(/^Bearer\s+/i, ''); if (sv.length >= SECRET_MIN) secrets.add(sv); o[k] = '<redacted ' + String(v).length + ' chars>'; } else o[k] = v; } return o; };
+  const scrub = (s) => { if (typeof s !== 'string') return s; let out = s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>'); for (const sec of secrets) out = out.split(sec).join('<redacted secret ' + sec.length + ' chars>'); return out; };
+`
+
 const tapJS = `(() => {
-  if (globalThis.__tap) return 'already:' + globalThis.__tap.req;
+  if (globalThis.__tap) return 'already:' + globalThis.__tap.req + ' v' + (globalThis.__tap.v || '1');
   const home = process.env.HOME, pid = process.pid;
-  const sdir = '__EIGHT_STREAM__'; const T = { req: sdir + '/' + pid + '.req.jsonl', sse: sdir + '/' + pid + '.sse', n: 0, err: '' };
+  const sdir = '__EIGHT_STREAM__'; const T = { req: sdir + '/' + pid + '.req.jsonl', sse: sdir + '/' + pid + '.sse', n: 0, err: '', v: '` + tapVersion + `' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
-  const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
-  const scrub = (s) => s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>');
-  const orig = globalThis.fetch;
+` + tapScrubJS + `
+  const orig = globalThis.fetch; globalThis.__tapOrig = orig; // handle for a forced re-tap to restore
   globalThis.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
     const api = /anthropic\.com|\/v1\/messages/.test(url);
@@ -339,7 +374,7 @@ const tapJS = `(() => {
     try { const ct = res.headers.get('content-type') || '';
       if (ct.includes('text/event-stream') && res.body) { const [a, b] = res.body.tee();
         ws.write('\n### ' + rec.seq + ' ' + rec.ts + ' ' + url + '\n'); ws.flush();
-        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(dec.decode(value, { stream: true })); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
+        (async () => { const r = b.getReader(); while (true) { const { done, value } = await r.read(); if (done) break; ws.write(scrub(dec.decode(value, { stream: true }))); ws.flush(); } ws.write('\n### end ' + rec.seq + '\n'); ws.flush(); })();
         return new Response(a, { status: res.status, statusText: res.statusText, headers: res.headers }); } } catch (e) { T.err = String(e); }
     return res;
   };
@@ -365,13 +400,28 @@ func (c *collector) handlePaneTap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ensureStreamDir()
+	var unwrapped any
+	if r.URL.Query().Get("force") == "1" {
+		// replace the installed wrapper instead of returning 'already:' — only when it
+		// left a handle to the original fetch (tapVersion >= 2); see tapUnwrapJS.
+		u, uerr := wsEval(wsurl, tapUnwrapJS)
+		if uerr != nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": uerr.Error()})
+			return
+		}
+		unwrapped = u
+		if strings.Contains(fmt.Sprint(u), "refused") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "inspector": wsurl, "unwrap": u, "installed": false})
+			return
+		}
+	}
 	res, err := wsEval(wsurl, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream")))
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": err.Error()})
 		return
 	}
 	c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"pane.tap","params":{"pane":%q,"inspector":%q}}}`, pane, wsurl))
-	_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "inspector": wsurl, "result": res})
+	_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "inspector": wsurl, "result": res, "unwrap": unwrapped})
 }
 
 // hasUnified — any anthropic-ratelimit-unified-*-reset header (the bare
