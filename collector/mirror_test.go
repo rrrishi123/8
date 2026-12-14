@@ -16,8 +16,8 @@ func findRow(t *testing.T, rows []mirrorRow, key string) mirrorRow {
 // A non-author agree with no disagree = survived; the acker's agrees_given ticks.
 func TestMirrorSurvived(t *testing.T) {
 	rows := mirrorRows([]workItem{{
-		ID: 1, By: "philo (7261eb6b-b097-46bb-93d0-71cc54d95684)",
-		Acks: []ack{{By: "%8 (f9129044-e1f3-4ff4-862a-fe4dcb1cdbda)", Verdict: "agree"}},
+		ID: 1, By: "philo (7261eb6b-0000-4000-8000-71cc54d95684)",
+		Acks: []ack{{By: "%8 (f9129044-0000-4000-8000-fe4dcb1cdbda)", Verdict: "agree"}},
 	}})
 	a := findRow(t, rows, "7261eb6b")
 	if a.Survived != 1 || a.Fell != 0 || a.Unchecked != 0 || a.Contested != 0 {
@@ -34,8 +34,8 @@ func TestMirrorSurvived(t *testing.T) {
 // mirror exactly as it applies to consensus.
 func TestMirrorSelfAckExcluded(t *testing.T) {
 	rows := mirrorRows([]workItem{{
-		ID: 1, By: "philo (7261eb6b-b097-46bb-93d0-71cc54d95684)",
-		Acks: []ack{{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree"}},
+		ID: 1, By: "philo (7261eb6b-0000-4000-8000-71cc54d95684)",
+		Acks: []ack{{By: "%12 (7261eb6b-0000-4000-8000-71cc54d95684)", Verdict: "agree"}},
 	}})
 	a := findRow(t, rows, "7261eb6b")
 	if a.Unchecked != 1 || a.Survived != 0 || a.AgreesGiven != 0 {
