@@ -1537,7 +1537,37 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	// never driven — not even when listed; fan-out reaches only opted-in minds
 	// when a registry exists. Denied targets are REPORTED with why, not dropped.
 	// Remote targets are railed by the peer's own /panes/send against its tmux.
-	rc := railCtx{self: callerPane(actorOf(r, "")), cmdOf: cmdOf, explicit: explicit}
+	actor := actorOf(r, "")
+	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
+	// R2 (#10755): a named actor that is not a mind of THIS hub drives nothing here.
+	// An UNDECLARED caller is allowed only from loopback (the cockpit / the operator
+	// at the keyboard); from the LAN it is foreign.
+	if actor == "" {
+		rc.foreign = !isLoopbackAddr(r.RemoteAddr)
+	} else {
+		livePanes := map[string]bool{}
+		for p := range cmdOf {
+			livePanes[p] = true
+		}
+		liveUUIDs := map[string]bool{}
+		for _, u := range paneUUIDMap() {
+			if u != "" {
+				liveUUIDs[u] = true
+			}
+		}
+		declMu.Lock()
+		declaredHere := make(map[string]bool, len(declared))
+		for u := range declared {
+			declaredHere[u] = true
+		}
+		declMu.Unlock()
+		rc.foreign = !hubActor(actor, livePanes, liveUUIDs, declaredHere, func(label string) string {
+			if u := declaredUUID(label); u != "" {
+				return u
+			}
+			return roleUUID(label)
+		})
+	}
 	note := ""
 	if set := loadAllowlist(); len(set) > 0 {
 		p2u := paneUUIDMap()
@@ -2170,7 +2200,7 @@ func (c *collector) reconcileManifest(session string, tabs []map[string]string) 
 			r = &tabRec{UID: c.tabseq, Ctx: ctx, Session: session, OpenedBy: by, Why: why, FirstSeen: now, Status: "live"}
 			c.manifest[ctx] = r
 		}
-		r.URL = firstN(t["url"], maxSurfaceURLBytes)
+		r.URL = redactTabURL(firstN(t["url"], maxSurfaceURLBytes)) // R1: code=/state=/token= values never inscribed
 		r.LastSeen = now
 		r.Status = "live"
 		r.ClosedAt = ""

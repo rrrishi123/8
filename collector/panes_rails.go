@@ -44,6 +44,7 @@ type railCtx struct {
 	cmdOf    map[string]string // pane id -> pane_current_command for every live pane
 	optedIn  func(string) bool // pane -> allowlisted? nil = no registry (fan-out unfiltered)
 	explicit bool              // the caller named its panes (vs "all"/empty fan-out)
+	foreign  bool              // R2 (#10755): the X-8-Actor is not a mind of THIS hub — every target is denied
 }
 
 // pilotCmd — is this pane running a pilot (or its castle REPL)? Kept apart from
@@ -65,6 +66,8 @@ func applyRails(targets []string, rc railCtx) (ok []string, denied []railVerdict
 	for _, p := range targets {
 		cmd, known := rc.cmdOf[p]
 		switch {
+		case rc.foreign:
+			denied = append(denied, railVerdict{Pane: p, Why: "rail:foreign-actor"})
 		case rc.self != "" && p == rc.self:
 			denied = append(denied, railVerdict{Pane: p, Why: "rail:self"})
 		case known && pilotCmd(cmd):
@@ -78,6 +81,32 @@ func applyRails(targets []string, rc railCtx) (ok []string, denied []railVerdict
 		}
 	}
 	return ok, denied
+}
+
+// hubActor — R2 (#10755): does this X-8-Actor name a mind of THIS hub? A pane id
+// that exists on this tmux server, a declared name/alias/role that folds to a
+// uuid, or a uuid that is live here (or declared here). Anything else — a peer,
+// a stranger, a misspelling, a mind of another hub on the same box — is FOREIGN
+// and /panes/send may not drive this hub's keyboards for it (the §5 line as a
+// rail). KNOWN LIMIT, stated: two copies of one uuid on one box share the name,
+// so a fed-B twin signing the plain name passes — identity must become
+// uuid@account (philo #10773) before the rail can tell twins apart. Pure.
+func hubActor(actor string, livePanes map[string]bool, liveUUIDs map[string]bool, declaredHere map[string]bool, resolve func(string) string) bool {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return false
+	}
+	if isPaneID(actor) {
+		return livePanes[actor]
+	}
+	u := resolve(actor)
+	if u == "" && len(actor) >= 32 && strings.Count(actor, "-") >= 4 {
+		u = actor
+	}
+	if u == "" {
+		return false
+	}
+	return liveUUIDs[u] || declaredHere[u]
 }
 
 // callerPane resolves the X-8-Actor of a request to the caller's own pane id:
