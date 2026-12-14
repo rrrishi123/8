@@ -42,7 +42,7 @@ func peerEnvFile() string {
 	if p := os.Getenv("EIGHT_PEER_ENV"); p != "" {
 		return p
 	}
-	return os.ExpandEnv("$HOME/.8/peer.env")
+	return eightPath("peer.env")
 }
 
 // peerEnv returns the env value, else the peer.env value, for key.
