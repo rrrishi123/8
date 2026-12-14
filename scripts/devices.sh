@@ -19,7 +19,7 @@
 # sign WDA for the device (or hand me the profile) and re-run.
 set -uo pipefail
 HUB="${APPIUM_HUB:-http://127.0.0.1:4723}"
-SESS="$HOME/.8/sessions.json"; mkdir -p "$(dirname "$SESS")"
+SESS="${EIGHT_HOME:-$HOME/.8}/sessions.json"; mkdir -p "$(dirname "$SESS")"
 
 # 1. the Appium driver (start if down — idempotent, like geckodriver)
 if ! curl -s -m3 "$HUB/status" >/dev/null 2>&1; then

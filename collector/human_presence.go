@@ -57,21 +57,32 @@ func (c *collector) findVisibleTab(b *broker) string {
 			TargetInfos []struct {
 				TargetID string `json:"targetId"`
 				Type     string `json:"type"`
+				URL      string `json:"url"`
 			} `json:"targetInfos"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(raw, &tg) != nil {
 		return ""
 	}
+	// Every window has one visible tab, so a stray OAuth popup is "visible" too and,
+	// first in the list, used to win the sweep and sit as "you are here" for an hour
+	// (#10592). Skip redirect hops; fall back to one only if nothing else is visible.
+	fallback := ""
 	for _, t := range tg.Result.TargetInfos {
 		if t.Type != "page" {
+			continue
+		}
+		if redirectTab(t.URL) {
+			if fallback == "" && c.tabVisible(b, t.TargetID) {
+				fallback = t.TargetID
+			}
 			continue
 		}
 		if c.tabVisible(b, t.TargetID) {
 			return t.TargetID
 		}
 	}
-	return ""
+	return fallback
 }
 
 // watchHumanForeground maintains c.humanForeground. Cache-first: if the known tab is

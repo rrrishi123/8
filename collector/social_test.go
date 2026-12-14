@@ -76,7 +76,7 @@ func TestSocialProfileFoldsSpellings(t *testing.T) {
 }
 
 func TestSocialHandlersReadOnly(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork(socialFixture())
 	c := &collector{}
 	get := func(url string) (*httptest.ResponseRecorder, map[string]any) {

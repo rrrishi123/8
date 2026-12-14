@@ -18,7 +18,7 @@ func codexRecord(ts string, used int, id string) string {
 
 func TestCodexSensorAndProviderWithoutClaude(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "custom-codex"))
 	t.Setenv("PATH", "") // passive refresh must not execute any CLI/script
 	dir := filepath.Join(codexHome(), "sessions", "2020", "01", "01")
@@ -80,7 +80,7 @@ func TestCodexSensorAndProviderWithoutClaude(t *testing.T) {
 }
 
 func TestCodexBudgetTickerRefreshAndCancel(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
 	dir := filepath.Join(codexHome(), "sessions")
 	if err := os.Mkdir(dir, 0o755); err != nil {

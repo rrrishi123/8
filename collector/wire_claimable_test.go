@@ -13,7 +13,7 @@ import (
 // and via adjust — else slice-3 can never see an opted-in item (the acceptance
 // test missed this by constructing workItem{Claimable:true} directly in memory).
 func TestClaimableSetViaPOST(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork(nil)
 	c := &collector{}
 	post := func(body string) {

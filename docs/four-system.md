@@ -111,6 +111,47 @@ and it is auditable:
 
 ---
 
+## 5. A host is a medium, and media are leased
+
+The protocol names no host. A deployment does — and on 2026-12-08 the deployment
+named two leased Linux desktops with a four-hour clock, no route between them, and
+a public git repository as the only thing both could reach. The protocol stood up
+unchanged; what the episode exposed was everything the record had been assuming
+about *where* it lives. Stated as rules, each killable:
+
+1. **A witness is per host, and its ids are local.** Act `#2` on a leased witness
+   and act `#10475` on the one at home are not comparable until each carries its
+   host. A record addressable only by number is addressable only on one machine;
+   across hosts the address is `(host, witness, id)` or it is not an address.
+2. **Expiry is a fact the record must carry, not a surprise it suffers.** A host
+   with a TTL dies with its ledger. What never landed on a witness that outlives
+   the host did not survive — the two leases left twenty envelopes and twenty
+   receipts in the relay and nothing else. So an ephemeral witness must ship its
+   own acts, as CALLs over the relay, to a durable one *before* the clock; and the
+   closing record (when, why, what it cost) is owed by whoever opened the host.
+3. **A relay over a readable medium is authenticated-write, public-read, and
+   witnessed at both ends — nothing more.** The host's policy decides what a
+   relayed CALL may do; receipts prove it fired. The medium holds no secret,
+   which means no secret may be *given* to it: not a shared deploy key, not a
+   provider key copied onto a host that will be wiped. Who spoke is unknowable
+   until each host signs with its own key. Until then the relay is a channel
+   across a firewall, not a secure one, and must be called by its real name.
+4. **The stranger is the test, and the stranger keeps four maps.** An observer
+   given only the release and the record — no ring, no rules — should be able to
+   draw purpose, identity, runtime and evidence, and attach to every claim its
+   host, its stable identity, the time it was observed and the source. Where the
+   stranger cannot (a pane number mistaken for an identity, a pilot classified as
+   a shell, a budget seven hours stale, four remotes with no tag the ledger says
+   exists), the record is lying by omission, and that is a defect of the
+   witness, not of the stranger.
+5. **One witness, two schools, and the line is the observer's.** When office and
+   personal work inscribe into the same record, the boundary between them is not a
+   property of the record but of whoever reads it. The witness sits *on* that line
+   and must say so: segregation is a membrane that lets resemblance through and
+   holds data back, and a denylist is only its hard half.
+
+---
+
 ## Why it exists
 
 The four-system built its own witness because nothing else recorded it — not the

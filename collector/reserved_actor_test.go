@@ -16,7 +16,7 @@ import (
 // fix the forged claim is dropped — the stamp lands blank, the gate stays shut —
 // while the genuine, collector-minted consensus close is untouched.
 func TestReservedActorNotForgeable(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{
 		{ID: 1, Text: "a plain proposal", Kind: "task", Status: "doing", By: "%6"},
 	})
@@ -96,7 +96,7 @@ func TestReservedActorPredicate(t *testing.T) {
 // must be refused, or a reader still sees a consensus proposal closed with zero
 // acks. A declared sweep stays allowed (honest, attributed cleanup).
 func TestConsensusItemNotCallerClosable(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{
 		{ID: 1, Text: "[CONSENSUS PROPOSAL] cut v0.0.5", Kind: "task", Status: "blocked", By: "%6", Need: 5},
 		{ID: 2, Text: "[CONSENSUS PROPOSAL] stale", Kind: "task", Status: "blocked", By: "%6", Need: 2},
@@ -140,7 +140,7 @@ func TestConsensusItemNotCallerClosable(t *testing.T) {
 // #9872 / #43 review pt 2: the ?claim= picker stamps By+FlippedBy straight from
 // the query, bypassing flipActor. A reserved claim must be refused there too.
 func TestClaimPathRefusesReservedActor(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "a todo", Kind: "task", Status: "todo"}})
 	c := &collector{}
 	rec := httptest.NewRecorder()

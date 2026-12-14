@@ -287,7 +287,7 @@ func runUp() {
 func wireBin(root string) string {
 	for _, p := range []string{
 		filepath.Join(root, "http-mcp", ".bin", "wire"),
-		os.ExpandEnv("$HOME/.8/bin/wire"),
+		eightPath("bin/wire"),
 	} {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
@@ -379,7 +379,7 @@ func packUpEngine(root, engine string, port int, bin string) {
 // own argv, so `up` boots and `watch` revives the collector WIRED the way the
 // operator last ran it (brokers, gecko session, session-file), never bare. A
 // faithful copy of argv beats reconstructing flags.
-func bootFile() string { return os.ExpandEnv("$HOME/.8/boot.json") }
+func bootFile() string { return eightPath("boot.json") }
 
 func persistBootArgs() {
 	// Only the canonical :7070 witness owns the shared revive config (boot.json).
@@ -391,7 +391,7 @@ func persistBootArgs() {
 	if !ownsBootConfig(os.Args[1:]) {
 		return
 	}
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	if b, err := json.Marshal(os.Args[1:]); err == nil {
 		_ = os.WriteFile(bootFile(), b, 0o644)
 	}
@@ -423,7 +423,7 @@ func collectorArgs() []string {
 	if portUp("127.0.0.1:4445") {
 		args = append(args, "-brokers", "fox=http://127.0.0.1:4445")
 	}
-	if sf := os.ExpandEnv("$HOME/.8/gecko.json"); func() bool { _, e := os.Stat(sf); return e == nil }() {
+	if sf := eightPath("gecko.json"); func() bool { _, e := os.Stat(sf); return e == nil }() {
 		args = append(args, "-session-file", sf)
 	}
 	return args
@@ -478,12 +478,17 @@ func foxSeat() (int, int) {
 // SEEN alive — it never starts a browser the operator didn't. Process-judged
 // death -> pack relaunch; parent RSS >4500MB on two consecutive ticks (the
 // sustained-bloat recycle threshold, not a single oscillation spike) -> pack
-// replace. The pack owns the actual seat semantics.
+// replace. The pack owns the actual seat semantics. (3) chrome guard, same
+// seen-once contract (watch_chrome.go): the CDP seat on :9333 had no guard and
+// stayed down for three days after a tmux kill (2026-12-03..06) while /health
+// kept listing it. Process gone two ticks -> pack relaunch with the SAME binary;
+// the collector's brokerHealLoop then re-wires :4446 onto the fresh ws.
 func runWatch() {
 	self, _ := os.Executable()
 	root := repoRoot()
-	fmt.Println("8 watch — supervising the collector + a seen firefox seat (Go os/exec + POSIX ps)")
+	fmt.Println("8 watch — supervising the collector + seen firefox/chrome seats (Go os/exec + POSIX ps)")
 	seenFox, highMem := false, 0
+	seenChrome, chromeGone, chromeBin := false, 0, ""
 	var child *exec.Cmd // the last collector THIS watch spawned
 	misses := 0
 	for {
@@ -529,6 +534,17 @@ func runWatch() {
 			default:
 				highMem = 0
 			}
+		}
+		cpid, cbin := chromeSeat()
+		cready := portUp("127.0.0.1:9333")
+		if cpid != 0 && cready && cbin != "" {
+			chromeBin = cbin // remember the operator's engine while it is alive
+		}
+		var relaunch bool
+		relaunch, seenChrome, chromeGone = chromeGuard(seenChrome, cpid != 0, cready, chromeGone)
+		if relaunch {
+			fmt.Printf("  chrome seat gone -> pack relaunch on :9333 (bin %s); broker heal re-wires :4446\n", chromeBin)
+			packUpEngine(root, "chrome", 9333, chromeBin)
 		}
 		time.Sleep(15 * time.Second)
 	}

@@ -286,7 +286,7 @@ func flipActor(by string, r *http.Request) string {
 	return ""
 }
 
-func workFile() string { return os.ExpandEnv("$HOME/.8/work.json") }
+func workFile() string { return eightPath("work.json") }
 
 // writeWork persists the ledger ATOMICALLY (#402): temp file + rename in the
 // same directory (same fs -> rename is atomic), so no reader — locked,
@@ -327,7 +327,7 @@ func writeWork(items []workItem) {
 			return // refuse to zero a populated ledger
 		}
 	}
-	dir := os.ExpandEnv("$HOME/.8")
+	dir := eightHome()
 	os.MkdirAll(dir, 0o755)
 	if err := durableWrite(dir, workFile(), b); err != nil {
 		return
@@ -343,7 +343,7 @@ func firstN(s string, n int) string {
 
 // PLAYLIST — a persisted flag: when on, completing a task auto-pulls the next
 // unblocked todo and summons it (run the queue hands-free, like a playlist).
-func playlistFile() string { return os.ExpandEnv("$HOME/.8/playlist.on") }
+func playlistFile() string { return eightPath("playlist.on") }
 func playlistOn() bool     { _, err := os.Stat(playlistFile()); return err == nil }
 
 // playlistScope — WHO the playlist may dispatch to (2026-09-15): the flag file
@@ -373,7 +373,7 @@ func inScope(scope map[string]bool, pane, uuid string) bool {
 
 func (c *collector) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("on"); v != "" {
-		os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+		os.MkdirAll(eightHome(), 0o755)
 		if v == "1" {
 			body := "on"
 			if sc := strings.TrimSpace(r.URL.Query().Get("scope")); sc != "" { // ?scope=%9,uuid,... : only these lanes play
@@ -874,7 +874,7 @@ func (c *collector) summon(item workItem, reason string) bool {
 func (c *collector) summonTyped(item workItem, reason string) bool {
 	pane := resolveAssignee(item.Assignee) // role/uuid/%N -> current live pane
 	if pane == "" {
-		if wb, err := os.ReadFile(os.ExpandEnv("$HOME/.8/worker.json")); err == nil {
+		if wb, err := os.ReadFile(eightPath("worker.json")); err == nil {
 			var wk struct{ Pane, Agent string }
 			if json.Unmarshal(wb, &wk) == nil {
 				pane = wk.Pane
@@ -1088,7 +1088,15 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			Key          string  `json:"key"`           // keys.go: this caller's live ephemeral key (or X-8-Key header); grounds the ack
 			NeedGrounded *bool   `json:"need_grounded"` // keys.go (#10185 A1): on create/adjust — this item's gate counts grounded acks only
 		}
-		json.NewDecoder(r.Body).Decode(&p)
+		// T11 (higgs #10535): a malformed or empty body used to fall through every
+		// branch and still answer {ok:true,id:0} — a FALSE SENT RECEIPT. The write
+		// boundary must be truthful: malformed JSON is refused here, and below a
+		// POST that matched nothing is refused instead of acknowledged.
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, `{"error":"T11: body is not a JSON object — nothing inscribed"}`, http.StatusBadRequest)
+			return
+		}
+		p.Text = strings.TrimSpace(p.Text)
 		now := time.Now().UTC().Format(time.RFC3339)
 		var ackID int64                // #313: the created/affected item's id, told not inferred; 0 = nothing matched
 		if p.Text != "" && p.ID == 0 { // add (optionally with plan-edges: deps, prio, assignee)
@@ -1419,10 +1427,15 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if ackID == 0 { // T11: nothing matched → no write, no receipt. ok:true with id:0 was a lie.
+			http.Error(w, `{"error":"T11: nothing inscribed — no text to add, and no existing id matched this act (empty text, unknown id, or an act that fits no branch)"}`, http.StatusBadRequest)
+			return
+		}
 		writeWork(items)
+		c.socialKick() // #10658: a new record reaches whoever is idle now; the tick remains the catch-up
 		// LEAN ACK (#278, #313) — a POST returns the affected count AND the affected
 		// item's id, NOT the whole 164KB ledger. id is TOLD, never inferred from n
-		// (id=n is a coincidence that dies on first deletion); id=0 = nothing matched.
+		// (id=n is a coincidence that dies on first deletion). id is never 0 here (T11).
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "n": len(items), "id": ackID})
 		return

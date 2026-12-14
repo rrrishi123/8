@@ -2,6 +2,8 @@ module github.com/rrrishi123/8/collector
 
 go 1.25.0
 
+toolchain go1.27.4
+
 require modernc.org/sqlite v1.56.0
 
 require (

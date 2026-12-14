@@ -160,6 +160,13 @@ func pickReroutes(items []workItem, minds []mindView, now time.Time, stale time.
 			if labelMatches(author, m) || labelMatches(it.Assignee, m) || labelMatches(it.By, m) {
 				continue
 			}
+			// decline is terminal per mind (#9759 D1 — wired into claimables, never
+			// into verifies until #10385: a declined verify cycled back to its decliner
+			// every stale period), and a mind that already ACKED the target is a
+			// co-signer, not a checker (#10333..#10350: six such routes in one day).
+			if declinedByMind(it, m) || ackedByMind(byID[verifyTarget(it.Text)], m) {
+				continue
+			}
 			if pending != nil && pending(m.Pane) > 0 {
 				continue
 			}
@@ -190,6 +197,19 @@ var outwardVerbRe = regexp.MustCompile(`(?i)cherry[- ]?pick|\bport\b|\btag\b|pus
 func claimableRoutable(it workItem) bool {
 	return it.Status == "todo" && it.Claimable && !isVerify(it) &&
 		strings.TrimSpace(it.Assignee) == "" && !outwardVerbRe.MatchString(it.Text)
+}
+
+// ackedByMind — is this mind among the target's ackers? A verify asks for an
+// INDEPENDENT check; whoever already agreed or disagreed on the target has
+// signed it and cannot be its checker. Matches on the same label rules as
+// everything else (uuid, name, pane).
+func ackedByMind(target workItem, m mindView) bool {
+	for _, a := range target.Acks {
+		if labelMatches(a.By, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // declinedByMind — did this mind already decline the item? Checks the whole
@@ -297,12 +317,15 @@ func budgetAllowsAllocator(b *budget, now time.Time) (bool, string) {
 	if b.Gated {
 		return false, b.Reason
 	}
-	if b.Phase != "research" {
-		return false, fmt.Sprintf("phase %q (conserve holds discretionary waking)", b.Phase)
-	}
 	t, err := time.Parse(time.RFC3339, b.ObservedAt)
 	if err != nil || now.Sub(t) > allocatorBudgetStale {
 		return false, fmt.Sprintf("budget verdict stale/unparseable (observed %q)", b.ObservedAt)
+	}
+	// The operator's working ceiling is the hold line, not the phase (Rishi,
+	// #10500: "till 85% usage you can still go"; allocator_tank.go). "conserve"
+	// below the ceiling is advice to the minds, not a hold on the organs.
+	if u := liveUtil(b.Windows); u >= workCeil() {
+		return false, fmt.Sprintf("util %.2f ≥ work ceiling %.2f (EIGHT_WORK_CEIL; phase %q)", u, workCeil(), b.Phase)
 	}
 	return true, ""
 }
@@ -375,7 +398,9 @@ func (c *collector) allocatorLoop(allocEvery, stale, waitsEvery, routeEvery time
 	}
 	for range t.C {
 		now := time.Now()
-		gateOpen, _ := beatGate(c) // slice-3 rides the SAME budget gate as the beat organs
+		gateOpen, _ := beatGate(c) // slice-1/2 (wake named minds) ride the claude gate
+		tanks := c.tanks(now)      // slice-3 routes per KIND: any open tank lets the router run (allocator_tank.go)
+		routeOpen := gateOpen || anyTankOpen(tanks)
 		allocatorBeat(st, now, tick, allocEvery, waitsEvery,
 			func() (bool, string) { return beatGate(c) },
 			func() { c.allocatorPass(stale, st.lastRouted) },
@@ -391,9 +416,9 @@ func (c *collector) allocatorLoop(allocEvery, stale, waitsEvery, routeEvery time
 		// slice-3 (#9728): the todo-router — author-opted-in, outward-floored,
 		// its own switch + period, HELD whenever the budget gate is closed (so it
 		// inherits the same discipline as slice-1/2 without touching allocatorBeat).
-		if gateOpen && due(st.lastRoute, routeEvery) {
+		if routeOpen && due(st.lastRoute, routeEvery) {
 			st.lastRoute = now
-			c.routePass(st)
+			c.routePass(st, tanks)
 		}
 	}
 }
@@ -512,7 +537,7 @@ func routeOffers(items []workItem, moves []reroute) []workItem {
 // One evaluation. Offers go out FIRST; the ledger
 // records only what was DELIVERED (record truth, not intent). Undelivered offers
 // back off (routeBackoff) and dead-letter after routeDeadLetterAfter misses.
-func (c *collector) routePass(st *beatState) int {
+func (c *collector) routePass(st *beatState, tanks map[string]tankVerdict) int {
 	if st.routeFails == nil {
 		st.routeFails = map[int64]int{}
 	}
@@ -521,6 +546,13 @@ func (c *collector) routePass(st *beatState) int {
 	}
 	last := st.lastRouted
 	minds := filterAllowed(c.resolveMinds(false), loadAllowlist())
+	if tanks != nil { // per-kind fuel: only seats whose own tank is open may be offered work
+		var held map[string]int
+		minds, held = filterMindsByTank(minds, paneKinds(), tanks)
+		if len(held) > 0 {
+			log.Printf("allocator: route held per tank %v (open: %v)", held, openTanks(tanks))
+		}
+	}
 	p2u := paneUUIDMap()
 	pending := func(pane string) int { return inboxPendingForPane(pane, p2u) }
 	now := time.Now()

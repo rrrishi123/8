@@ -111,7 +111,7 @@ func assignSeat(l *lineageFile, uuid, pane string) int {
 	}
 }
 
-func lineagePath() string { return os.ExpandEnv("$HOME/.8/lineage.json") }
+func lineagePath() string { return eightPath("lineage.json") }
 
 func loadLineage() *lineageFile {
 	l := &lineageFile{Boots: map[string]map[string]string{}, Seen: map[string]string{}}
@@ -135,7 +135,7 @@ func saveLineage(l *lineageFile) {
 	if err != nil {
 		return
 	}
-	dir := os.ExpandEnv("$HOME/.8")
+	dir := eightHome()
 	_ = durableWrite(dir, lineagePath(), b) // #9603: fsync + dir fsync
 }
 

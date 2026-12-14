@@ -30,6 +30,7 @@ import (
 
 type offer struct {
 	ID        int64  `json:"id"`
+	Kind      string `json:"kind,omitempty"` // "" = work offer (take/decline); "social" = a held digest pointer (social_dispatch.go)
 	Text      string `json:"text"`
 	Reason    string `json:"reason"`
 	Pane      string `json:"pane,omitempty"`
@@ -42,7 +43,7 @@ var (
 	lastNudge = map[string]time.Time{}
 )
 
-func inboxDir() string { return os.ExpandEnv("$HOME/.8/inbox") }
+func inboxDir() string { return eightPath("inbox") }
 func inboxPath(key string) string {
 	return inboxDir() + "/" + strings.ReplaceAll(key, "%", "pane-") + ".json"
 }
@@ -206,7 +207,7 @@ func (c *collector) offer(item workItem, reason string) bool {
 		offers = append(offers, offer{ID: item.ID, Text: item.Text, Reason: reason, Pane: pane, OfferedAt: now})
 		saveInbox(key, offers)
 	}
-	n := len(offers)
+	n := taskOffers(offers)
 	inboxMu.Unlock()
 	if !dup {
 		c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.offer","params":{"id":%d,"uuid":%q,"pane":%q,"reason":%q,"pending":%d}}}`, item.ID, uuid, pane, reason, n))
@@ -261,9 +262,9 @@ func (c *collector) nudge(pane, uuid string, n int) {
 func inboxPendingForPane(pane string, p2u map[string]string) int {
 	inboxMu.Lock()
 	defer inboxMu.Unlock()
-	n := len(loadInbox(pane))
+	n := taskOffers(loadInbox(pane))
 	if u := p2u[pane]; u != "" {
-		n += len(loadInbox(u))
+		n += taskOffers(loadInbox(u))
 	}
 	return n
 }

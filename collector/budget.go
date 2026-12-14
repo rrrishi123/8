@@ -52,7 +52,24 @@ type budget struct {
 	ResearchOK   bool    `json:"research_ok"` // 5h below the ceiling
 	ResearchCeil float64 `json:"research_ceil"`
 	WorkClass    string  `json:"work_class,omitempty"` // T17: whose ceiling this is (foursystem|private|…)
-	FiveH        float64 `json:"five_h_util"`
+	FiveH        float64 `json:"five_h_util"`          // 0 on a weekly-only plan — read research_window/research_util instead
+	// HONESTY (2026-12-04, #10389): a reading is only as live as its window.
+	// Expired — the primary (5h) window's reset_at is already past: utilization is
+	// UNKNOWN, reported as 0 with status "expired", never as the last number.
+	// Blind — newer tapped traffic exists but carries no unified headers (the
+	// sessions/worker transport): the sensor cannot see; say so instead of serving
+	// a stale window as current. Neither state gates or conserves.
+	Expired      bool   `json:"expired"`
+	Blind        bool   `json:"blind"`
+	BlindSince   string `json:"blind_since,omitempty"`   // last unified observation
+	NewestRecord string `json:"newest_record,omitempty"` // newest tapped record of any kind
+	Plan         string `json:"plan,omitempty"`          // organizationRateLimitTier from the local claude config (non-secret)
+	Note         string `json:"note,omitempty"`
+	// which window decided the phase (5h | 7d | none), its utilization and the line
+	// it was held to. research_ceil above IS that line, whichever rule ran.
+	ResearchWindow string  `json:"research_window"`
+	ResearchUtil   float64 `json:"research_util"`
+	ResearchLine   float64 `json:"research_line"`
 }
 
 var (
@@ -164,9 +181,10 @@ func (c *collector) budgetNow() *budget {
 	if budgetLast != nil && time.Since(budgetLastAt) < 10*time.Second {
 		return budgetLast
 	}
-	files, _ := filepath.Glob(os.ExpandEnv("$HOME/.8/stream/*.req.jsonl"))
+	files, _ := filepath.Glob(eightPath("stream/*.req.jsonl"))
 	var best *budget
 	var bestTS string
+	var newestAny string // newest tapped record regardless of headers (blind detection)
 	for _, f := range files {
 		fh, err := os.Open(f)
 		if err != nil {
@@ -184,6 +202,17 @@ func (c *collector) budgetNow() *budget {
 		}
 		fh.Close()
 		lines := bytes.Split(b, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- { // newest record of ANY kind in this file
+			var anyRec struct {
+				TS string `json:"ts"`
+			}
+			if json.Unmarshal(lines[i], &anyRec) == nil && anyRec.TS != "" {
+				if anyRec.TS > newestAny {
+					newestAny = anyRec.TS
+				}
+				break
+			}
+		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			var rec struct {
 				TS  string            `json:"ts"`
@@ -203,23 +232,19 @@ func (c *collector) budgetNow() *budget {
 		}
 	}
 	if best != nil {
+		budgetVerdict(best, newestAny, time.Now()) // expire dead windows, flag blindness — BEFORE gating
+		best.Plan = planTier()
 		for name, w := range best.Windows {
 			if w.Status == "rejected" || (w.Utilization >= best.Cap && w.ResetInS > 0) {
 				best.Gated = true
 				best.Reason = fmt.Sprintf("%s window %s at %.0f%% (resets in %ds)", name, w.Status, w.Utilization*100, w.ResetInS)
 			}
 		}
-		best.ResearchCeil = researchCeil()
 		best.WorkClass = workClass()
 		best.FiveH = best.Windows["5h"].Utilization
-		best.ResearchOK = best.FiveH < best.ResearchCeil
-		if best.ResearchOK {
-			best.Phase = "research"
-		} else {
-			best.Phase = "conserve"
-		}
+		applyResearchVerdict(best, researchCeil(), researchPace(best.Windows, researchCeil(), researchSlack7d(), time.Now()))
 		if best.Phase != lastPhase && lastPhase != "" { // the flip flows to the minds
-			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.phase","params":{"phase":%q,"five_h_util":%.3f,"ceil":%.2f}}}`, best.Phase, best.FiveH, best.ResearchCeil))
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.phase","params":{"phase":%q,"five_h_util":%.3f,"ceil":%.3f,"window":%q,"util":%.3f}}}`, best.Phase, best.FiveH, best.ResearchCeil, best.ResearchWindow, best.ResearchUtil))
 		}
 		lastPhase = best.Phase
 	}
@@ -260,18 +285,24 @@ func (c *collector) handleBudget(w http.ResponseWriter, r *http.Request) {
 	if cx != nil {
 		codexProv = cx
 	}
+	// providers: the two MEASURED ones, then every peer's SELF-REPORTED limits under
+	// its host name (limits.go) — display-only, never a gating input, never
+	// overwriting a measured provider that shares the name.
+	now := time.Now()
+	providers := map[string]any{"claude": b, "codex": codexProv}
+	limitsProviders(limitsHosts(now), now, providers)
 	_ = json.NewEncoder(w).Encode(map[string]any{"budget": b, "windows": names, "playlist_allowed": b == nil || !b.Gated,
 		"observed_age_s": age, "sensors_armed": tapped,
-		"providers":            map[string]any{"claude": b, "codex": codexProv},
+		"providers":            providers,
 		"codex_observed_age_s": codexAge,
-		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
+		"freshness":            "Claude: tapped responses. Codex: local rollout sensor every 60s, no model call. Peers' limits (providers.<host>): self-reported on their beat, display-only, status fresh|stale|expired|never. Observed timestamps remain last-known while idle; manual poke forces a provider request."})
 }
 
 // ensureStreamDir — the tap log directory, 0700. MkdirAll alone never tightens
 // a directory that already exists, so a legacy 0755 ~/.8/stream (the state
 // #10250 found on this host) stays world-readable forever without the Chmod.
 func ensureStreamDir() string {
-	dir := os.ExpandEnv("$HOME/.8/stream")
+	dir := eightPath("stream")
 	_ = os.MkdirAll(dir, 0o700)
 	_ = os.Chmod(dir, 0o700)
 	return dir
@@ -304,7 +335,7 @@ const tapUnwrapJS = `(() => {
 const tapJS = `(() => {
   if (globalThis.__tap) return 'already:' + globalThis.__tap.req + ' v' + (globalThis.__tap.v || '1');
   const home = process.env.HOME, pid = process.pid;
-  const T = { req: home + '/.8/stream/' + pid + '.req.jsonl', sse: home + '/.8/stream/' + pid + '.sse', n: 0, err: '', v: '` + tapVersion + `' };
+  const sdir = '__EIGHT_STREAM__'; const T = { req: sdir + '/' + pid + '.req.jsonl', sse: sdir + '/' + pid + '.sse', n: 0, err: '', v: '` + tapVersion + `' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
   const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
   const scrub = (s) => s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>');
@@ -365,7 +396,7 @@ func (c *collector) handlePaneTap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := wsEval(wsurl, tapJS)
+	res, err := wsEval(wsurl, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream")))
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": err.Error()})
 		return
@@ -409,7 +440,7 @@ func (c *collector) autoTap() {
 	}
 	procMu.Unlock()
 	for _, t := range todo {
-		if _, err := wsEval(t.ws, tapJS); err == nil {
+		if _, err := wsEval(t.ws, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream"))); err == nil {
 			tappedPids.Store(t.pid, true)
 		}
 	}
@@ -506,7 +537,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 	}
 	deadline := time.Now().Add(pokeTapWindow)
 	for {
-		if _, err = wsEvalInit(wsurl, tapJS, true); err == nil { // tap, then release the held script
+		if _, err = wsEvalInit(wsurl, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream")), true); err == nil { // tap, then release the held script
 			return cmd, wsurl, nil
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
@@ -522,7 +553,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 // freshUnifiedRecord — true when ~/.8/stream/<pid>.req.jsonl holds a response
 // with unified headers (the tap writes the record the moment headers arrive).
 func freshUnifiedRecord(pid int) bool {
-	b, err := os.ReadFile(os.ExpandEnv("$HOME/.8/stream/") + strconv.Itoa(pid) + ".req.jsonl")
+	b, err := os.ReadFile(eightPath("stream") + "/" + strconv.Itoa(pid) + ".req.jsonl")
 	if err != nil {
 		return false
 	}
@@ -574,7 +605,7 @@ func (c *collector) pokeClaude() (bool, string) {
 // codexReading — ~/.8/codex-budget.json as written by codex-budget.sh (nil
 // when absent or without windows) and its observed age in seconds (nil when unknown).
 func codexReading() (map[string]any, any) {
-	b, err := os.ReadFile(os.ExpandEnv("$HOME/.8/codex-budget.json"))
+	b, err := os.ReadFile(eightPath("codex-budget.json"))
 	if err != nil {
 		return nil, nil
 	}
@@ -596,8 +627,18 @@ func codexReading() (map[string]any, any) {
 			gated = gated || (util >= budgetCap() && (remaining > 0 || reset == 0))
 		}
 	}
-	five, _ := windows["5h"].(map[string]any)
-	util, _ := five["utilization"].(float64)
+	// the same live-window rule as the claude side (budget_pace.go): codex
+	// rollouts may carry only a weekly window too.
+	rw := map[string]budgetWindow{}
+	for k, raw := range windows {
+		if win, ok := raw.(map[string]any); ok {
+			u, _ := win["utilization"].(float64)
+			r, _ := win["reset_in_s"].(int64)
+			rw[k] = budgetWindow{Utilization: u, ResetInS: r}
+		}
+	}
+	rv := researchPace(rw, researchCeil(), researchSlack7d(), time.Now())
+	util := rv.Util
 	// PANE is ground truth for a block: codex-budget.sh reads the codex TUI and sets
 	// pane_blocked when it shows "hit your usage limit". Honor it — the rollout's
 	// rate_limits lags or misses the block, so windows-derived gated/util would report
@@ -610,9 +651,15 @@ func codexReading() (map[string]any, any) {
 		}
 	}
 	cx["gated"], cx["cap"], cx["five_h_util"] = gated, budgetCap(), util
-	cx["research_ceil"], cx["research_ok"] = researchCeil(), !gated && util < researchCeil()
+	researchOK := !gated && rv.OK && util < 0.99 // a pane block forces conserve
+	ceil := rv.Line
+	if rv.Window == "none" {
+		ceil = researchCeil()
+	}
+	cx["research_ceil"], cx["research_ok"] = ceil, researchOK
+	cx["research_window"], cx["research_line"] = rv.Window, rv.Line
 	cx["phase"] = "research"
-	if gated || util >= researchCeil() {
+	if !researchOK {
 		cx["phase"] = "conserve"
 	}
 	cx["observed_age_s"] = codexAge(cx)
@@ -636,7 +683,7 @@ func codexAge(cx map[string]any) any {
 func (c *collector) pokeCodex() (bool, string) {
 	before, _ := codexReading()
 	beforeTS, _ := before["observed_at"].(string)
-	script := os.ExpandEnv("$HOME/.8/codex-budget.sh")
+	script := eightPath("codex-budget.sh")
 	if _, err := os.Stat(script); err != nil {
 		return false, "codex-budget.sh not found: " + err.Error()
 	}
@@ -741,4 +788,150 @@ func (c *collector) handleBudgetPoke(w http.ResponseWriter, r *http.Request) {
 		"codex_observed_age_s": cxAge,
 		"note":                 note,
 	})
+}
+
+// ── HONEST READING (2026-12-04, #10389/#10390) ───────────────────────────────
+// On 2026-12-03 every tapped pane moved to the sessions/worker transport, whose
+// responses carry no unified headers. budgetNow kept serving the last /v1/messages
+// record (5h=0.93, conserve) for 24h+, 21h past that window's reset, and the ring
+// idled behind it. Two rules, both pure:
+//
+//	EXPIRED — a window whose reset_at is past is unknown, not current: utilization
+//	          0, status "expired", it cannot gate or conserve.
+//	BLIND   — tapped traffic newer than the last unified record exists: the sensor
+//	          is blind since that record; say so in the body.
+//
+// budgetVerdict mutates b in place and returns it (for tests).
+func budgetVerdict(b *budget, newestAny string, now time.Time) *budget {
+	if b == nil {
+		return nil
+	}
+	var notes []string
+	for name, w := range b.Windows {
+		if w.ResetAt == "" {
+			continue
+		}
+		reset, err := time.Parse(time.RFC3339, w.ResetAt)
+		if err != nil {
+			continue
+		}
+		w.ResetInS = int64(reset.Sub(now).Seconds())
+		if !now.After(reset) {
+			b.Windows[name] = w
+			continue
+		}
+		// observed before the reset and nothing since: the number is dead
+		obs, perr := time.Parse(time.RFC3339Nano, b.ObservedAt)
+		if perr == nil && obs.After(reset) {
+			b.Windows[name] = w
+			continue
+		}
+		w.Utilization = 0
+		w.Status = "expired"
+		b.Windows[name] = w
+		if name == "5h" {
+			b.Expired = true
+			if b.Overage != "" {
+				b.Overage = "expired"
+			}
+		}
+		notes = append(notes, fmt.Sprintf("%s window reset at %s with no observation since: utilization unknown", name, w.ResetAt))
+	}
+	// Blind needs a GAP, not just a newer byte: MCP-proxy and telemetry records
+	// land seconds after every model call, so "any newer record" is always true.
+	// Only when nothing headered has been seen for blindAfter while other tapped
+	// traffic kept flowing is the sensor blind.
+	if newestAny != "" && b.ObservedAt != "" && newestAny > b.ObservedAt && gapExceeds(b.ObservedAt, newestAny, blindAfter) {
+		b.Blind = true
+		b.BlindSince = b.ObservedAt
+		b.NewestRecord = newestAny
+		notes = append(notes, "blind: tapped traffic since "+b.ObservedAt+" carries no anthropic-ratelimit-unified-* headers (sessions/worker transport); nothing here is current")
+	}
+	sort.Strings(notes)
+	b.Note = strings.Join(notes, "; ")
+	return b
+}
+
+// blindAfter — how long headered observations may lag other tapped traffic
+// before the sensor is called blind. Generous: a tapped pane that is merely
+// quiet for a while is "stale", which observed_age_s already says.
+const blindAfter = 30 * time.Minute
+
+// gapExceeds — pure: does the RFC3339 pair (a before b) differ by more than d?
+// Unparsable timestamps never claim a gap.
+func gapExceeds(a, b string, d time.Duration) bool {
+	ta, ea := time.Parse(time.RFC3339Nano, a)
+	tb, eb := time.Parse(time.RFC3339Nano, b)
+	if ea != nil || eb != nil {
+		return false
+	}
+	return tb.Sub(ta) > d
+}
+
+// planTier — organizationRateLimitTier from the local Claude Code config
+// (~/.claude.json → oauthAccount). A plain string such as default_claude_max_20x:
+// no token, no id, no address leaves this function. Cached 10 minutes.
+var (
+	planTierMu   sync.Mutex
+	planTierVal  string
+	planTierRead time.Time
+)
+
+func planTier() string {
+	planTierMu.Lock()
+	defer planTierMu.Unlock()
+	if time.Since(planTierRead) < 10*time.Minute {
+		return planTierVal
+	}
+	planTierRead = time.Now()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return planTierVal
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return planTierVal
+	}
+	planTierVal = planTierFromConfig(raw)
+	return planTierVal
+}
+
+// planTierFromConfig — pure: the tier string or "".
+func planTierFromConfig(raw []byte) string {
+	var cfg struct {
+		OAuth struct {
+			Org  string `json:"organizationRateLimitTier"`
+			User string `json:"userRateLimitTier"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return ""
+	}
+	if cfg.OAuth.User != "" {
+		return cfg.OAuth.User
+	}
+	return cfg.OAuth.Org
+}
+
+// applyResearchVerdict — fold a researchVerdict into the body: phase, the window
+// that decided, and research_ceil = the LINE that ran (flat ceiling for 5h, pace
+// line for 7d), so a consumer is never shown the flat default while the pace
+// line decided. A fallback note joins the body's note.
+func applyResearchVerdict(b *budget, flatCeil float64, rv researchVerdict) {
+	b.ResearchOK, b.ResearchWindow, b.ResearchUtil, b.ResearchLine = rv.OK, rv.Window, rv.Util, rv.Line
+	b.ResearchCeil = rv.Line
+	if rv.Window == "none" {
+		b.ResearchCeil = flatCeil // nothing ran; show the configured ceiling, not 0
+	}
+	if rv.OK {
+		b.Phase = "research"
+	} else {
+		b.Phase = "conserve"
+	}
+	if rv.Note != "" {
+		if b.Note != "" {
+			b.Note += "; "
+		}
+		b.Note += rv.Note
+	}
 }

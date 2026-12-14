@@ -23,8 +23,11 @@ const BASE = import.meta.env.VITE_COLLECTOR_URL || 'http://127.0.0.1:7070';
 // two-cockpit fan-out (drive one 8-tab, watch it rise in the other's canvas).
 const SELF_ID = (() => {
   try {
-    let id = new URLSearchParams(location.hash.replace(/^#/, '')).get('c');
-    if (!id) { id = Math.random().toString(36).slice(2, 8); location.hash = 'c=' + id; }
+    const hp = new URLSearchParams(location.hash.replace(/^#/, ''));
+    let id = hp.get('c');
+    // keep the hash's OTHER params (`v=social` deep link, #10585) — this used to
+    // overwrite the whole hash with `c=`, which ate the view link on first load.
+    if (!id) { id = Math.random().toString(36).slice(2, 8); hp.set('c', id); location.hash = hp.toString(); }
     return id;
   } catch { return 'self'; }
 })();

@@ -127,6 +127,7 @@ type collector struct {
 
 	hfMu            sync.Mutex // "you are here" — the human's own foreground tab (distinct from agent focus)
 	humanForeground string
+	humanView       humanView // what the human is LOOKING AT in the cockpit — its own report (focus_human.go)
 
 	// FIREFOX STREAM (the efficient, leak-free path): the HiddenFrame driver POSTs
 	// WebM clusters to /fxchunk; the collector relays them to the cockpit's MSE via
@@ -262,23 +263,31 @@ func (c *collector) handleFocus(w http.ResponseWriter, r *http.Request) {
 		// by setting 8's focus to a context WITHOUT driving it — the cockpit already
 		// polls /focus and heroes the focused card, so a POST pins the human's gaze on
 		// exactly one card. This is 8 pointing the human, not just following an agent.
-		var in struct{ Session, Context string }
+		var in struct {
+			Session, Context string
+			HumanView        *humanView `json:"human_view"` // the cockpit REPORTING the human's view (focus_human.go) — not a command
+		}
 		json.NewDecoder(r.Body).Decode(&in)
-		if in.Context == "" {
-			in.Context = r.URL.Query().Get("context")
+		if in.HumanView != nil {
+			hv := c.setHumanView(*in.HumanView)
+			c.publish(fmt.Sprintf(`{"session":"chrome","origin":"COLLECTOR","frame":{"method":"human.view","params":{"view":%q,"selection":%q,"tab":%q,"seq":%d}}}`, hv.View, hv.Selection, hv.Tab, hv.Seq))
+		} else {
+			if in.Context == "" {
+				in.Context = r.URL.Query().Get("context")
+			}
+			if in.Session == "" {
+				in.Session = r.URL.Query().Get("session")
+			}
+			if in.Session == "" {
+				in.Session = "chrome"
+			}
+			if in.Context == "" {
+				http.Error(w, `{"error":"need context (the card to point the human at) or human_view (the cockpit's report)"}`, http.StatusBadRequest)
+				return
+			}
+			c.setFocus(in.Session, in.Context)
+			c.record(reqRec{TS: nowNano(), Physics: "call", Session: in.Session, Method: "focus.point", URL: in.Context, Status: 200, Actor: actorOf(r, "")})
 		}
-		if in.Session == "" {
-			in.Session = r.URL.Query().Get("session")
-		}
-		if in.Session == "" {
-			in.Session = "chrome"
-		}
-		if in.Context == "" {
-			http.Error(w, `{"error":"need context (the card to point the human at)"}`, http.StatusBadRequest)
-			return
-		}
-		c.setFocus(in.Session, in.Context)
-		c.record(reqRec{TS: nowNano(), Physics: "call", Session: in.Session, Method: "focus.point", URL: in.Context, Status: 200, Actor: actorOf(r, "")})
 	}
 	c.focusMu.Lock()
 	s, ctx, seq := c.focusSession, c.focusContext, c.focusSeq
@@ -288,8 +297,13 @@ func (c *collector) handleFocus(w http.ResponseWriter, r *http.Request) {
 	c.hfMu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	// human_here = the human's OWN foreground tab ("you are here"); context = where 8
-	// is pointing the gaze (the hero). Three attention layers in one reply.
-	json.NewEncoder(w).Encode(map[string]any{"session": s, "context": ctx, "seq": seq, "human_here": hf})
+	// is pointing the gaze (the hero); human_view = what the human is looking at
+	// INSIDE the cockpit, by the cockpit's own report. Four attention layers in one reply.
+	out := map[string]any{"session": s, "context": ctx, "seq": seq, "human_here": hf}
+	if hv, ok := c.getHumanView(); ok {
+		out["human_view"] = hv
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 func newCollector(brokers []broker) *collector {
@@ -747,7 +761,7 @@ cb(JSON.stringify({parked:v.u,mb:v.mb}));
 			// ~/.8/leases.json) the watchdog closes tabs gracefully BY LEASE before
 			// killing — so the collector must not pkill out from under it. Single-agent
 			// machines (mac, no leases file) recycle directly here.
-			if _, err := os.Stat(os.ExpandEnv("$HOME/.8/leases.json")); err == nil {
+			if _, err := os.Stat(eightPath("leases.json")); err == nil {
 				log.Printf("aperture: parent %dMB >= %dMB — deferring recycle to lease-aware watchdog", amb, recycleMB)
 			} else {
 				log.Printf("aperture: parent %dMB >= %dMB recycle bound -> proactive recycle (FLOW 10)", amb, recycleMB)
@@ -1443,8 +1457,9 @@ func (c *collector) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 //	POST /panes/send  {"all":true,"text":"..."}           — every live claude pane
 //	POST /panes/send  {"text":"..."}                      — same (empty == all claude)
 //
-// Only panes whose current command is claude are auto-targeted; an explicit
-// list is sent as-given (the operator chose it). Reply is per-pane {pane,sent}.
+// Only panes whose current command is a mind are auto-targeted; an explicit
+// list is the operator's choice but still passes the RAILS (panes_rails.go):
+// self, pilots and shells are never driven. Reply is per-pane {pane,sent,why?}.
 // splitPaneHost parses a possibly host-qualified pane target (#1267). A bare tmux
 // pane id ("%8") is local and returns qualified=false. "<host>/%8" or
 // "<host>/<seat>/%8" returns the host prefix and the peer-LOCAL pane id (the last
@@ -1478,8 +1493,13 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
 		return
 	}
+	explicit := !req.All && len(req.Panes) > 0 // the operator named its panes
+	cmdOf := map[string]string{}               // one tmux read serves fan-out AND the rails
+	for _, p := range tmuxPanes() {
+		cmdOf[p.ID] = p.Cmd
+	}
 	targets := req.Panes
-	if req.All || len(targets) == 0 { // unspecified == the whole live claude choir
+	if !explicit { // unspecified == the whole live mind choir (rails prune it below)
 		targets = nil
 		for _, p := range tmuxPanes() {
 			if harnessKind(p.Cmd) != "" {
@@ -1513,18 +1533,58 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			local = append(local, t)
 		}
 	}
-	type res struct {
-		Pane string `json:"pane"`
-		Sent bool   `json:"sent"`
+	// RAILS (#10559/#10561, panes_rails.go): self, pilots and bare shells are
+	// never driven — not even when listed; fan-out reaches only opted-in minds
+	// when a registry exists. Denied targets are REPORTED with why, not dropped.
+	// Remote targets are railed by the peer's own /panes/send against its tmux.
+	actor := actorOf(r, "")
+	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
+	// R2 (#10755): a named actor that is not a mind of THIS hub drives nothing here.
+	// An UNDECLARED caller is allowed only from loopback (the cockpit / the operator
+	// at the keyboard); from the LAN it is foreign.
+	if actor == "" {
+		rc.foreign = !isLoopbackAddr(r.RemoteAddr)
+	} else {
+		livePanes := map[string]bool{}
+		for p := range cmdOf {
+			livePanes[p] = true
+		}
+		liveUUIDs := map[string]bool{}
+		for _, u := range paneUUIDMap() {
+			if u != "" {
+				liveUUIDs[u] = true
+			}
+		}
+		declMu.Lock()
+		declaredHere := make(map[string]bool, len(declared))
+		for u := range declared {
+			declaredHere[u] = true
+		}
+		declMu.Unlock()
+		rc.foreign = !hubActor(actor, livePanes, liveUUIDs, declaredHere, func(label string) string {
+			if u := declaredUUID(label); u != "" {
+				return u
+			}
+			return roleUUID(label)
+		})
 	}
-	out := make([]res, 0, len(local))
+	note := ""
+	if set := loadAllowlist(); len(set) > 0 {
+		p2u := paneUUIDMap()
+		rc.optedIn = func(p string) bool { return allowed(set, p2u[p]) }
+	} else if !explicit {
+		note = "no allocator allowlist registry: fan-out unfiltered by opt-in"
+	}
+	local, denied := applyRails(local, rc)
+	out := make([]railVerdict, 0, len(local)+len(denied))
+	out = append(out, denied...)
 	n := 0
 	for _, p := range local {
 		ok := sendPane(p, req.Text, nil, !req.Force) // force -> idleGuard off: reach BUSY panes too (they queue it)
 		if ok {
 			n++
 		}
-		out = append(out, res{Pane: p, Sent: ok})
+		out = append(out, railVerdict{Pane: p, Sent: ok})
 	}
 	// relay the remote targets — one queued /panes/send command per peer host.
 	queued := map[string]int{}
@@ -1536,9 +1596,13 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		})
 		queued[host] = len(panes)
 	}
-	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d}}}`, n, len(local)))
+	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"sent": n, "total": len(local), "targets": out, "queued": queued})
+	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied), "targets": out, "queued": queued}
+	if note != "" {
+		reply["note"] = note
+	}
+	json.NewEncoder(w).Encode(reply)
 }
 
 // handleFetch executes one raw HTTP request server-side (the "curl hit"), and
@@ -2136,7 +2200,7 @@ func (c *collector) reconcileManifest(session string, tabs []map[string]string) 
 			r = &tabRec{UID: c.tabseq, Ctx: ctx, Session: session, OpenedBy: by, Why: why, FirstSeen: now, Status: "live"}
 			c.manifest[ctx] = r
 		}
-		r.URL = firstN(t["url"], maxSurfaceURLBytes)
+		r.URL = redactTabURL(firstN(t["url"], maxSurfaceURLBytes)) // R1: code=/state=/token= values never inscribed
 		r.LastSeen = now
 		r.Status = "live"
 		r.ClosedAt = ""
@@ -2147,9 +2211,9 @@ func (c *collector) reconcileManifest(session string, tabs []map[string]string) 
 		snap = append(snap, *r)
 	}
 	c.tmu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	if b, err := json.MarshalIndent(snap, "", " "); err == nil {
-		os.WriteFile(os.ExpandEnv("$HOME/.8/manifest.json"), b, 0o644)
+		os.WriteFile(eightPath("manifest.json"), b, 0o644)
 	}
 }
 
@@ -2613,7 +2677,7 @@ func (c *collector) handleStopwatch(w http.ResponseWriter, r *http.Request) {
 //	dbeaver → SQLite → ~/.8/eight.db  (tables: surfaces, events, work, benches)
 //
 // One db, four surface-kinds and every act, ready for data modelling.
-func eightDB() string { return os.ExpandEnv("$HOME/.8/eight.db") }
+func eightDB() string { return eightPath("eight.db") }
 
 // sqlQ single-quotes a value for SQLite, doubling embedded quotes (the only
 // escaping SQLite string literals need). NUL is stripped (SQLite can't store it).
@@ -2692,7 +2756,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 	}
 
 	// surfaces ← manifest.json (a list of surface world-lines)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/manifest.json")); err == nil {
+	if data, err := os.ReadFile(eightPath("manifest.json")); err == nil {
 		var recs []tabRec
 		if json.Unmarshal(data, &recs) == nil {
 			for _, r := range recs {
@@ -2703,7 +2767,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 		}
 	}
 	// events ← requests.ndjson (every witnessed atom)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/requests.ndjson")); err == nil {
+	if data, err := os.ReadFile(eightPath("requests.ndjson")); err == nil {
 		for _, ln := range strings.Split(string(data), "\n") {
 			if strings.TrimSpace(ln) == "" {
 				continue
@@ -2762,7 +2826,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 		}
 	}
 	// benches ← benches.ndjson (the sense-cost measurements)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/benches.ndjson")); err == nil {
+	if data, err := os.ReadFile(eightPath("benches.ndjson")); err == nil {
 		for _, ln := range strings.Split(string(data), "\n") {
 			if strings.TrimSpace(ln) == "" {
 				continue
@@ -3146,7 +3210,7 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 // the shared session registry — every http-mcp instance (or the collector
 // itself, via /fetch) appends a record here on session create; 8 reads it so
 // the rail shows every session across clients. NDJSON, append-only, atomic.
-func sessionsFile() string { return os.ExpandEnv("$HOME/.8/sessions.json") }
+func sessionsFile() string { return eightPath("sessions.json") }
 
 var regMu sync.Mutex // serialize registry append vs compaction
 
@@ -3156,7 +3220,7 @@ var regMu sync.Mutex // serialize registry append vs compaction
 func rewriteRegistry(calls []sessionRec) {
 	regMu.Lock()
 	defer regMu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	var b bytes.Buffer
 	for _, s := range calls {
 		s.Status = "" // computed at /sessions time, not persisted
@@ -3180,7 +3244,7 @@ type sessionRec struct {
 func registerSession(rec sessionRec) {
 	regMu.Lock()
 	defer regMu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	f, err := os.OpenFile(sessionsFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
@@ -4276,7 +4340,7 @@ const (
 	benchWindow  = 500
 )
 
-func dotDir() string       { return os.ExpandEnv("$HOME/.8") }
+func dotDir() string       { return eightHome() }
 func requestsFile() string { return dotDir() + "/requests.ndjson" }
 func benchesFile() string  { return dotDir() + "/benches.ndjson" }
 
@@ -4744,7 +4808,7 @@ func main() {
 	gecko := flag.String("gecko", "", "geckodriver session base (http://127.0.0.1:4444/session/<id>) — enables /procinfo per-tab mem/CPU")
 	fxdriver := flag.String("fxdriver", filepath.Join(adaptersRoot(), "browser", "firefox-stream.js"), "path to the Firefox capture driver (EIGHT_ADAPTERS overrides the root)")
 	fxshot := flag.String("fxshot", filepath.Join(adaptersRoot(), "browser", "firefox-drawshot.js"), "path to the Firefox leak-free still driver (EIGHT_ADAPTERS overrides the root)")
-	sessionFile := flag.String("session-file", os.ExpandEnv("$HOME/.8/gecko.json"), "file where up.sh publishes the current geckodriver SID; the collector re-reads it to auto-recover the session after a Firefox recycle")
+	sessionFile := flag.String("session-file", eightPath("gecko.json"), "file where up.sh publishes the current geckodriver SID; the collector re-reads it to auto-recover the session after a Firefox recycle")
 	apertureMB := flag.Int("aperture-mb", 3000, "soft parent+children memory threshold (MB): above this the FAIR aperture parks the heaviest non-focused tab (gBrowser.discardBrowser — memory freed, tab identity preserved, reloads on focus). INVARIANT: no tab is ever closed. 0 disables. Watchdog 4500 full-recycle stays as the backstop.")
 	token := flag.String("token", os.Getenv("EIGHT_TOKEN"), "shared secret required on every endpoint via X-8-Token/Bearer (empty = auth off, local-dev default)")
 	origins := flag.String("origins", os.Getenv("EIGHT_ORIGINS"), "comma CORS origin allowlist, e.g. http://localhost:8088 (empty = *, local-dev)")

@@ -29,6 +29,11 @@ type watcherRow struct {
 	InboxPending int     `json:"inbox_pending"`          // offers delivered but not yet read/acted
 	LastActTS    string  `json:"last_act,omitempty"`     // ts of its most recent ledger act
 	IdleMinutes  int     `json:"idle_minutes,omitempty"` // now - last_act, the "why is it quiet" signal
+	// PEER rows (limits.go): a federated host that is not a mind — no pane, no inbox,
+	// no ledger acts. kind="peer", state="async", live = its /peers row is not stale,
+	// and limits is its SELF-REPORTED plan window, display-only (pilot-b's spec, #10337).
+	Kind   string      `json:"kind,omitempty"`
+	Limits *limitsView `json:"limits,omitempty"`
 }
 
 // mindMatches — does a ledger actor-string (by / flipped_by / acked_by) refer to
@@ -115,10 +120,14 @@ func (c *collector) handleWatchers(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &items)
 	}
 	p2u := paneUUIDMap()
-	rows := watchers(minds, items, time.Now(), func(m mindView) int { return inboxPendingForPane(m.Pane, p2u) })
+	now := time.Now()
+	rows := watchers(minds, items, now, func(m mindView) int { return inboxPendingForPane(m.Pane, p2u) })
+	// peer rows follow the mind rows: the presence of federated hosts and what they
+	// say about their own limits. Nothing here gates anything (limits.go).
+	rows = append(rows, limitsRows(limitsHosts(now), now)...)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"n":        len(rows),
 		"watchers": rows,
-		"note":     "PRESENCE view of the social net (#9554/#53): per NAMED mind, what it is doing/blocked on, its declared wait, unread inbox offers, and how long since its last witnessed act. Read-only, joined off the ledger — never invents state. Sorted most-idle first. CAVEATS (#36 external review): idle_minutes is derived from workItem.TS, which the ledger rewrites whenever ANYONE touches an item this mind authored/flipped/acked — so it reads 'last touched', and can UNDER-state idleness (a silent mind looks active when another mind acts on its old item); treat it as an upper bound on liveness, not a precise quiet-signal. waiting_for is the mind's own free text from /wait — leak-safety holds for the fields THIS view adds, not for what a mind types there.",
+		"note":     "PRESENCE view of the social net (#9554/#53): per NAMED mind, what it is doing/blocked on, its declared wait, unread inbox offers, and how long since its last witnessed act. Read-only, joined off the ledger — never invents state. Sorted most-idle first. CAVEATS (#36 external review): idle_minutes is derived from workItem.TS, which the ledger rewrites whenever ANYONE touches an item this mind authored/flipped/acked — so it reads 'last touched', and can UNDER-state idleness (a silent mind looks active when another mind acts on its old item); treat it as an upper bound on liveness, not a precise quiet-signal. waiting_for is the mind's own free text from /wait — leak-safety holds for the fields THIS view adds, not for what a mind types there. PEER rows (kind=peer) are federated hosts, not minds: live = their /peers beat is fresh; limits = the host's SELF-REPORTED plan window, display-only — status fresh|stale (last known, with age)|expired (window reset with no report since; utilization null)|never (no report since this collector started; memory-only). Nothing gates on limits; a forged report is a wrong number on a display.",
 	})
 }

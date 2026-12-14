@@ -1,0 +1,23 @@
+[Unit]
+Description=8 collector - the four-system witness (127.0.0.1:7070)
+Documentation=https://github.com/rrrishi123/8
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# A USER unit, on purpose. The collector witnesses YOUR tmux panes and browser
+# brokers, which live in your session (/tmp/tmux-<uid>/); a root system service
+# could see none of them and would witness nothing. Your real $HOME is inherited,
+# so the ledger lands in ~/.8 exactly as it does everywhere else.
+#
+# Loopback by default: a witness on *:7070 is an unauthenticated endpoint on your
+# LAN. To serve other hosts, `systemctl --user edit eight-collector` and set
+#   ExecStart=/usr/bin/eight-collector -listen :7070 -token <secret>
+ExecStart=/usr/bin/eight-collector -listen 127.0.0.1:7070
+# Revive on ANY exit, like `eight-collector watch`: a witness that stays down is
+# a record that stops.
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
