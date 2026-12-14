@@ -63,7 +63,7 @@ type waitDecl struct {
 	SatisfiedAt string          `json:"satisfied_at,omitempty"`
 }
 
-func ledgerDir() string { return os.ExpandEnv("$HOME/.8/ledger") }
+func ledgerDir() string { return eightPath("ledger") }
 func waitPath(pane string) string {
 	return filepath.Join(ledgerDir(), pane+".wait.json")
 }

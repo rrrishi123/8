@@ -133,7 +133,7 @@ func persistCodexBudget(cx map[string]any) error {
 	if err != nil || !newAt.After(oldAt) {
 		return err
 	}
-	dst := os.ExpandEnv("$HOME/.8/codex-budget.json")
+	dst := eightPath("codex-budget.json")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}

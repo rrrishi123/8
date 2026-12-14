@@ -181,7 +181,7 @@ func (c *collector) budgetNow() *budget {
 	if budgetLast != nil && time.Since(budgetLastAt) < 10*time.Second {
 		return budgetLast
 	}
-	files, _ := filepath.Glob(os.ExpandEnv("$HOME/.8/stream/*.req.jsonl"))
+	files, _ := filepath.Glob(eightPath("stream/*.req.jsonl"))
 	var best *budget
 	var bestTS string
 	var newestAny string // newest tapped record regardless of headers (blind detection)
@@ -302,7 +302,7 @@ func (c *collector) handleBudget(w http.ResponseWriter, r *http.Request) {
 // a directory that already exists, so a legacy 0755 ~/.8/stream (the state
 // #10250 found on this host) stays world-readable forever without the Chmod.
 func ensureStreamDir() string {
-	dir := os.ExpandEnv("$HOME/.8/stream")
+	dir := eightPath("stream")
 	_ = os.MkdirAll(dir, 0o700)
 	_ = os.Chmod(dir, 0o700)
 	return dir
@@ -319,7 +319,7 @@ func ensureStreamDir() string {
 const tapJS = `(() => {
   if (globalThis.__tap) return 'already:' + globalThis.__tap.req;
   const home = process.env.HOME, pid = process.pid;
-  const T = { req: home + '/.8/stream/' + pid + '.req.jsonl', sse: home + '/.8/stream/' + pid + '.sse', n: 0, err: '' };
+  const sdir = '__EIGHT_STREAM__'; const T = { req: sdir + '/' + pid + '.req.jsonl', sse: sdir + '/' + pid + '.sse', n: 0, err: '' };
   const wr = Bun.file(T.req).writer(), ws = Bun.file(T.sse).writer(), dec = new TextDecoder();
   const redact = (h) => { const o = {}; for (const [k, v] of h) o[k] = /key|auth|token|cookie/i.test(k) ? '<redacted ' + v.length + ' chars>' : v; return o; };
   const scrub = (s) => s.replace(/sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,}/g, '<redacted secret>');
@@ -365,7 +365,7 @@ func (c *collector) handlePaneTap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ensureStreamDir()
-	res, err := wsEval(wsurl, tapJS)
+	res, err := wsEval(wsurl, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream")))
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"pane": pane, "error": err.Error()})
 		return
@@ -409,7 +409,7 @@ func (c *collector) autoTap() {
 	}
 	procMu.Unlock()
 	for _, t := range todo {
-		if _, err := wsEval(t.ws, tapJS); err == nil {
+		if _, err := wsEval(t.ws, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream"))); err == nil {
 			tappedPids.Store(t.pid, true)
 		}
 	}
@@ -506,7 +506,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 	}
 	deadline := time.Now().Add(pokeTapWindow)
 	for {
-		if _, err = wsEvalInit(wsurl, tapJS, true); err == nil { // tap, then release the held script
+		if _, err = wsEvalInit(wsurl, strings.ReplaceAll(tapJS, "__EIGHT_STREAM__", eightPath("stream")), true); err == nil { // tap, then release the held script
 			return cmd, wsurl, nil
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
@@ -522,7 +522,7 @@ func launchTapped(ctx context.Context, args ...string) (*exec.Cmd, string, error
 // freshUnifiedRecord — true when ~/.8/stream/<pid>.req.jsonl holds a response
 // with unified headers (the tap writes the record the moment headers arrive).
 func freshUnifiedRecord(pid int) bool {
-	b, err := os.ReadFile(os.ExpandEnv("$HOME/.8/stream/") + strconv.Itoa(pid) + ".req.jsonl")
+	b, err := os.ReadFile(eightPath("stream") + "/" + strconv.Itoa(pid) + ".req.jsonl")
 	if err != nil {
 		return false
 	}
@@ -574,7 +574,7 @@ func (c *collector) pokeClaude() (bool, string) {
 // codexReading — ~/.8/codex-budget.json as written by codex-budget.sh (nil
 // when absent or without windows) and its observed age in seconds (nil when unknown).
 func codexReading() (map[string]any, any) {
-	b, err := os.ReadFile(os.ExpandEnv("$HOME/.8/codex-budget.json"))
+	b, err := os.ReadFile(eightPath("codex-budget.json"))
 	if err != nil {
 		return nil, nil
 	}
@@ -652,7 +652,7 @@ func codexAge(cx map[string]any) any {
 func (c *collector) pokeCodex() (bool, string) {
 	before, _ := codexReading()
 	beforeTS, _ := before["observed_at"].(string)
-	script := os.ExpandEnv("$HOME/.8/codex-budget.sh")
+	script := eightPath("codex-budget.sh")
 	if _, err := os.Stat(script); err != nil {
 		return false, "codex-budget.sh not found: " + err.Error()
 	}

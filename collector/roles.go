@@ -14,7 +14,7 @@ import (
 // number churns, the identity (uuid) doesn't. Roles live in ~/.8/roles.json
 // (host-specific, out of code), mapping name -> uuid.
 
-func rolesFile() string { return os.ExpandEnv("$HOME/.8/roles.json") }
+func rolesFile() string { return eightPath("roles.json") }
 
 func roleUUID(role string) string {
 	b, err := os.ReadFile(rolesFile())

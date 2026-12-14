@@ -51,7 +51,7 @@ func allowlistPath() string {
 	if p := os.Getenv("EIGHT_ALLOCATOR_ALLOWLIST"); p != "" {
 		return p
 	}
-	return os.ExpandEnv("$HOME/.8/allocator-allowlist.txt")
+	return eightPath("allocator-allowlist.txt")
 }
 
 // isFullUUID — 8-4-4-4-12 lowercase/uppercase hex, 36 chars. Exact-match

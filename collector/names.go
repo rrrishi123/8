@@ -24,7 +24,7 @@ var (
 	nameSrcLd bool
 )
 
-func nameSrcFile() string { return os.ExpandEnv("$HOME/.8/name-source.json") }
+func nameSrcFile() string { return eightPath("name-source.json") }
 
 func loadNameSrc() map[string]string {
 	nameSrcMu.Lock()

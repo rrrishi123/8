@@ -47,10 +47,10 @@ exec </dev/null
 # defaults to the CLEAN pack profile. A host with a special seat (this mac's
 # logged-in office profile) overrides via ~/.8/up.env — the override lives on
 # the HOST, its name never ships in the repo (the office/IP boundary).
-[ -f "$HOME/.8/up.env" ] && . "$HOME/.8/up.env"
+[ -f "${EIGHT_HOME:-$HOME/.8}/up.env" ] && . "${EIGHT_HOME:-$HOME/.8}/up.env"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${EIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
-PROFILE="${EIGHT_FF_PROFILE:-$HOME/.8/firefox-profile}"
+PROFILE="${EIGHT_FF_PROFILE:-${EIGHT_HOME:-$HOME/.8}/firefox-profile}"
 PROFILE_MARK="$(basename "$PROFILE")"
 # adapters root mirrors the collector's adaptersRoot(): EIGHT_ADAPTERS when set,
 # else the sibling checkout. The browser pack is built by adapters/build.sh
@@ -86,7 +86,7 @@ unset MOZ_HEADLESS
 #      It also publishes ~/.8/gecko.json and passes -remote-allow-system-access
 #      (the WITNESS's chrome-context privilege for per-tab requestProcInfo).
 #      Reuse a live seat; only summon a fresh one when the current one is gone.
-SEAT="$HOME/.8/gecko.json"
+SEAT="${EIGHT_HOME:-$HOME/.8}/gecko.json"
 WS=""; SID=""
 if up 4444 && [ -s "$SEAT" ] && pgrep -f "firefox.*$PROFILE_MARK" >/dev/null; then
   WS=$(jq -r '.ws // empty' "$SEAT"); SID=$(jq -r '.session_id // empty' "$SEAT")
@@ -152,7 +152,7 @@ if up 7070; then echo "collector:  already up :7070"; else
   # a fixed -gecko session URL goes stale on the first recycle and blinds both.
   nohup "$COLLECTOR" -listen :7070 -brokers "$BROKERS" \
     -gecko "http://127.0.0.1:4444/session/$SID" \
-    -session-file "$HOME/.8/gecko.json" >/tmp/collector-8.log 2>&1 &
+    -session-file "${EIGHT_HOME:-$HOME/.8}/gecko.json" >/tmp/collector-8.log 2>&1 &
   wait_up 7070 && echo "collector:  up :7070 (procinfo enabled; brokers: $BROKERS)"
 fi
 

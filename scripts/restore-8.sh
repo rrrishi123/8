@@ -12,7 +12,7 @@
 #   SRC=<session> DST=<session>-test MODE=dry restore-8.sh   # structural dry-run into a scratch name
 set -euo pipefail
 
-DB="${DB:-$HOME/.8/eight.db}"
+DB="${DB:-${EIGHT_HOME:-$HOME/.8}/eight.db}"
 SRC="${SRC:?set SRC=<tmux session>}"  # session rows to read (required; no baked-in name)
 DST="${DST:-$SRC}"           # session name to build
 MODE="${MODE:-live}"         # live | dry

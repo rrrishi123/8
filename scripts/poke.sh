@@ -14,7 +14,7 @@
 # Bounded: at most one poke per EIGHT_POKE_MIN_S (default 600s) per URL. Exit 0
 # when off, held or sent; 1 only when the webhook refused.
 set -uo pipefail
-ENVF="${EIGHT_POKE_ENV:-$HOME/.8/poke.env}"
+ENVF="${EIGHT_POKE_ENV:-${EIGHT_HOME:-$HOME/.8}/poke.env}"
 # shellcheck disable=SC1090
 [ -r "$ENVF" ] && . "$ENVF"
 URL="${EIGHT_POKE_URL:-}"; AUTH="${EIGHT_POKE_AUTH:-}"

@@ -46,8 +46,7 @@ var daemonSpecs = []daemonSpec{
 func init() {
 	p := os.Getenv("EIGHT_DAEMONS_FILE")
 	if p == "" {
-		h, _ := os.UserHomeDir()
-		p = h + "/.8/daemons.conf"
+		p = eightPath("daemons.conf")
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {

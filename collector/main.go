@@ -761,7 +761,7 @@ cb(JSON.stringify({parked:v.u,mb:v.mb}));
 			// ~/.8/leases.json) the watchdog closes tabs gracefully BY LEASE before
 			// killing — so the collector must not pkill out from under it. Single-agent
 			// machines (mac, no leases file) recycle directly here.
-			if _, err := os.Stat(os.ExpandEnv("$HOME/.8/leases.json")); err == nil {
+			if _, err := os.Stat(eightPath("leases.json")); err == nil {
 				log.Printf("aperture: parent %dMB >= %dMB — deferring recycle to lease-aware watchdog", amb, recycleMB)
 			} else {
 				log.Printf("aperture: parent %dMB >= %dMB recycle bound -> proactive recycle (FLOW 10)", amb, recycleMB)
@@ -2181,9 +2181,9 @@ func (c *collector) reconcileManifest(session string, tabs []map[string]string) 
 		snap = append(snap, *r)
 	}
 	c.tmu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	if b, err := json.MarshalIndent(snap, "", " "); err == nil {
-		os.WriteFile(os.ExpandEnv("$HOME/.8/manifest.json"), b, 0o644)
+		os.WriteFile(eightPath("manifest.json"), b, 0o644)
 	}
 }
 
@@ -2647,7 +2647,7 @@ func (c *collector) handleStopwatch(w http.ResponseWriter, r *http.Request) {
 //	dbeaver → SQLite → ~/.8/eight.db  (tables: surfaces, events, work, benches)
 //
 // One db, four surface-kinds and every act, ready for data modelling.
-func eightDB() string { return os.ExpandEnv("$HOME/.8/eight.db") }
+func eightDB() string { return eightPath("eight.db") }
 
 // sqlQ single-quotes a value for SQLite, doubling embedded quotes (the only
 // escaping SQLite string literals need). NUL is stripped (SQLite can't store it).
@@ -2726,7 +2726,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 	}
 
 	// surfaces ← manifest.json (a list of surface world-lines)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/manifest.json")); err == nil {
+	if data, err := os.ReadFile(eightPath("manifest.json")); err == nil {
 		var recs []tabRec
 		if json.Unmarshal(data, &recs) == nil {
 			for _, r := range recs {
@@ -2737,7 +2737,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 		}
 	}
 	// events ← requests.ndjson (every witnessed atom)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/requests.ndjson")); err == nil {
+	if data, err := os.ReadFile(eightPath("requests.ndjson")); err == nil {
 		for _, ln := range strings.Split(string(data), "\n") {
 			if strings.TrimSpace(ln) == "" {
 				continue
@@ -2796,7 +2796,7 @@ func (c *collector) syncDB() (map[string]int, error) {
 		}
 	}
 	// benches ← benches.ndjson (the sense-cost measurements)
-	if data, err := os.ReadFile(os.ExpandEnv("$HOME/.8/benches.ndjson")); err == nil {
+	if data, err := os.ReadFile(eightPath("benches.ndjson")); err == nil {
 		for _, ln := range strings.Split(string(data), "\n") {
 			if strings.TrimSpace(ln) == "" {
 				continue
@@ -3180,7 +3180,7 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 // the shared session registry — every http-mcp instance (or the collector
 // itself, via /fetch) appends a record here on session create; 8 reads it so
 // the rail shows every session across clients. NDJSON, append-only, atomic.
-func sessionsFile() string { return os.ExpandEnv("$HOME/.8/sessions.json") }
+func sessionsFile() string { return eightPath("sessions.json") }
 
 var regMu sync.Mutex // serialize registry append vs compaction
 
@@ -3190,7 +3190,7 @@ var regMu sync.Mutex // serialize registry append vs compaction
 func rewriteRegistry(calls []sessionRec) {
 	regMu.Lock()
 	defer regMu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	var b bytes.Buffer
 	for _, s := range calls {
 		s.Status = "" // computed at /sessions time, not persisted
@@ -3214,7 +3214,7 @@ type sessionRec struct {
 func registerSession(rec sessionRec) {
 	regMu.Lock()
 	defer regMu.Unlock()
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	f, err := os.OpenFile(sessionsFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
@@ -4310,7 +4310,7 @@ const (
 	benchWindow  = 500
 )
 
-func dotDir() string       { return os.ExpandEnv("$HOME/.8") }
+func dotDir() string       { return eightHome() }
 func requestsFile() string { return dotDir() + "/requests.ndjson" }
 func benchesFile() string  { return dotDir() + "/benches.ndjson" }
 
@@ -4778,7 +4778,7 @@ func main() {
 	gecko := flag.String("gecko", "", "geckodriver session base (http://127.0.0.1:4444/session/<id>) — enables /procinfo per-tab mem/CPU")
 	fxdriver := flag.String("fxdriver", filepath.Join(adaptersRoot(), "browser", "firefox-stream.js"), "path to the Firefox capture driver (EIGHT_ADAPTERS overrides the root)")
 	fxshot := flag.String("fxshot", filepath.Join(adaptersRoot(), "browser", "firefox-drawshot.js"), "path to the Firefox leak-free still driver (EIGHT_ADAPTERS overrides the root)")
-	sessionFile := flag.String("session-file", os.ExpandEnv("$HOME/.8/gecko.json"), "file where up.sh publishes the current geckodriver SID; the collector re-reads it to auto-recover the session after a Firefox recycle")
+	sessionFile := flag.String("session-file", eightPath("gecko.json"), "file where up.sh publishes the current geckodriver SID; the collector re-reads it to auto-recover the session after a Firefox recycle")
 	apertureMB := flag.Int("aperture-mb", 3000, "soft parent+children memory threshold (MB): above this the FAIR aperture parks the heaviest non-focused tab (gBrowser.discardBrowser — memory freed, tab identity preserved, reloads on focus). INVARIANT: no tab is ever closed. 0 disables. Watchdog 4500 full-recycle stays as the backstop.")
 	token := flag.String("token", os.Getenv("EIGHT_TOKEN"), "shared secret required on every endpoint via X-8-Token/Bearer (empty = auth off, local-dev default)")
 	origins := flag.String("origins", os.Getenv("EIGHT_ORIGINS"), "comma CORS origin allowlist, e.g. http://localhost:8088 (empty = *, local-dev)")

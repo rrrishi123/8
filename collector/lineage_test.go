@@ -73,7 +73,7 @@ func TestRemintItems(t *testing.T) {
 
 func TestPlaylistScope(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	if playlistScope() != nil {
 		t.Fatal("no file -> nil scope")
 	}
@@ -115,7 +115,7 @@ func TestKind(t *testing.T) {
 		t.Fatal("blank kind falls back to the prefix guess")
 	}
 	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	writeWork([]workItem{{ID: 1, Text: "[ACT (x)] old record"}, {ID: 2, Text: "old task"}})
 	var got []workItem
 	b, _ := os.ReadFile(workFile())
