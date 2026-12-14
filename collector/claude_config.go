@@ -29,3 +29,26 @@ func configDirResolve(env, home string) string {
 
 // claudePath — a path under the hub's own config root.
 func claudePath(rel string) string { return filepath.Join(claudeConfigDir(), rel) }
+
+// claudeRoots — the hub's own root FIRST, then the default root as a fallback
+// (pmf #10917): a mixed-account socket degrades to today's behaviour, never to
+// nothing. Deduped when they are the same directory. READ paths only; writes
+// (compose.go) go to the hub's own root.
+func claudeRoots() []string {
+	own := claudeConfigDir()
+	def := filepath.Join(os.Getenv("HOME"), ".claude")
+	if own == def {
+		return []string{own}
+	}
+	return []string{own, def}
+}
+
+// claudePaths — rel under each root, own first.
+func claudePaths(rel string) []string {
+	roots := claudeRoots()
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		out = append(out, filepath.Join(r, rel))
+	}
+	return out
+}

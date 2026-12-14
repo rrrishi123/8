@@ -14,6 +14,9 @@ const fedbPS = `  PID  PPID ARGS
   701   700 claude --resume 11111111-2222-3333-4444-000000000009 --dangerously-skip-permissions
   800   600 claude --resume 11111111-2222-3333-4444-000000000001 --dangerously-skip-permissions
   900   600 -zsh
+  950   600 -zsh
+  951   950 claude
+  952   951 /bin/sh -c hook-wrapper
 `
 
 func TestParsePaneUUIDsBothShapes(t *testing.T) {
@@ -40,6 +43,15 @@ func TestParsePaneUUIDsBothShapes(t *testing.T) {
 	// a bare shell with no claude carries nothing
 	if _, ok := uuids["900"]; ok {
 		t.Fatalf("bare shell bound: %v", uuids)
+	}
+	// fresh `claude` under a shell, no --resume, no session file: no uuid yet,
+	// but the carrier is the FIRST claude child (951), never the /bin/sh hook
+	// wrapper beneath it (952)
+	if _, ok := uuids["950"]; ok {
+		t.Fatalf("fresh claude bound a uuid: %v", uuids)
+	}
+	if carriers["950"] != "951" {
+		t.Fatalf("carrier fallback: %v", carriers)
 	}
 }
 

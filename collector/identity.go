@@ -286,7 +286,14 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if err != nil {
 		return "", time.Time{}
 	}
-	projDir := claudePath("projects") + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
+	// own root first; fall back to the default root only when ours lacks the dir
+	projDir := ""
+	for _, root := range claudePaths("projects") {
+		projDir = root + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
+		if st, err := os.Stat(projDir); err == nil && st.IsDir() {
+			break
+		}
+	}
 	return paneJsonl(tb, pane, projDir)
 }
 
@@ -401,7 +408,13 @@ func jsonlCandidatesForUUID(uuid string) []string {
 	if uuid == "" {
 		return nil
 	}
-	hits, _ := filepath.Glob(filepath.Join(claudePath("projects"), "*", uuid+".jsonl"))
+	var hits []string
+	for _, root := range claudePaths("projects") { // own account's root first, default root as fallback
+		hits, _ = filepath.Glob(filepath.Join(root, "*", uuid+".jsonl"))
+		if len(hits) > 0 {
+			break
+		}
+	}
 	if len(hits) == 0 {
 		hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
 	}
@@ -704,23 +717,39 @@ func parsePaneUUIDs(ps string, sessionFor func(pid string) string) (map[string]s
 			bind(pid, ppid, rest[0])
 		}
 	}
+	// Carrier fallback (sibling-1 #10916, pmf #10917): a pane whose claude child
+	// carries neither a session file nor --resume (a fresh `claude`) still has
+	// an account on that child's env. Take the FIRST claude-comm child of a pid
+	// that has no carrier yet — never the deepest descendant: hook wrappers
+	// (/bin/sh) sit under the claude pid and would win a depth race.
+	for _, line := range strings.Split(ps, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || harnessKind(f[2]) != "claude-code" {
+			continue
+		}
+		if pid, ppid := f[0], f[1]; carriers[ppid] == "" && ppid != "1" {
+			carriers[ppid] = pid
+		}
+	}
 	return out, carriers
 }
 
 // sessionIDFor — <config dir>/sessions/<pid>.json {pid, sessionId, tmux, ...} is
 // written by Claude Code for each live interactive process. Blank if absent.
 func sessionIDFor(pid string) string {
-	b, err := os.ReadFile(filepath.Join(claudePath("sessions"), pid+".json"))
-	if err != nil {
-		return ""
+	for _, dir := range claudePaths("sessions") { // own account's root first, default root as fallback
+		b, err := os.ReadFile(filepath.Join(dir, pid+".json"))
+		if err != nil {
+			continue
+		}
+		var v struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(b, &v) == nil && len(v.SessionID) >= 32 {
+			return v.SessionID
+		}
 	}
-	var v struct {
-		SessionID string `json:"sessionId"`
-	}
-	if json.Unmarshal(b, &v) != nil || len(v.SessionID) < 32 {
-		return ""
-	}
-	return v.SessionID
+	return ""
 }
 
 // ── FRESHNESS GATE + MARKS-SYNTHESIS (#915, higgs's audit) ───────────────────
