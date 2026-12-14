@@ -39,7 +39,7 @@ const resolveUUID = "11111111-1111-1111-1111-111111111111"
 // first dir name sorts before the second ('-' < 'D'), so hits[0] would be the old one.
 func TestJsonlForUUIDPicksNewestNotLexical(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	old := time.Now().Add(-100 * 24 * time.Hour)
 	now := time.Now()
@@ -70,7 +70,7 @@ func TestJsonlForUUIDPicksNewestNotLexical(t *testing.T) {
 // pick is the real file — never the link path.
 func TestJsonlCandidatesCollapseSymlinkAlias(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	real := mkJsonl(t, filepath.Join(home, ".claude", "projects", "-work-u-Desktop-repos-8-proj"), resolveUUID, "{\"sessionId\":\"x\"}\n", time.Now())
 	linkDir := filepath.Join(home, ".claude", "projects", "-work-u--8-proj")
@@ -93,7 +93,7 @@ func TestJsonlCandidatesCollapseSymlinkAlias(t *testing.T) {
 // resolves to "" — the child-session detector (no durable transcript) relies on it.
 func TestJsonlForUUIDSingleAndNone(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	if jsonlForUUID("") != "" || len(jsonlCandidatesForUUID("")) != 0 {
 		t.Fatal("empty uuid must resolve to nothing")
