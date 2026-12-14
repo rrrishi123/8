@@ -1,0 +1,40 @@
+# nfpm.yaml — native packages for the 8 collector (the four-system witness).
+# One config -> .deb (Debian/Ubuntu, apt), .apk (Alpine), .rpm (Fedora/RHEL).
+# Build:  PKG_ARCH=amd64 PKG_VERSION=0.0.5 PKG_PRERELEASE=pre0aa59fb \
+#           nfpm package --packager deb --target dist/
+# The binary is release-assets.sh's artifact for arm 8: a static Go build
+# (CGO_ENABLED=0 -trimpath -buildvcs=false) stamped with -X main.buildSHA, so a
+# packaged collector self-attests its build on /peers instead of "unstamped".
+name: eight-collector
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+prerelease: ${PKG_PRERELEASE}
+section: utils
+priority: optional
+maintainer: rrrishi123 <rrrishi123@users.noreply.github.com>
+vendor: four-system
+homepage: https://github.com/rrrishi123/8
+license: MIT
+description: |
+  8 collector: the witness of the four-system. Serves the ledger, allocator,
+  social timeline and cockpit API on :7070; `eight-collector up` brings up the
+  substrate, `eight-collector watch` revives it. Static binary, build-sha stamped.
+contents:
+  # nfpm expands ${VAR} in arch/version but NOT in contents[].src, so the build
+  # script COPIES dist/collector-linux-<arch> to this fixed name per packager run.
+  # (Not a symlink: nfpm packages a symlink source as a symlink, and the target
+  # host then has a 21-byte /usr/bin/eight-collector pointing at nothing.)
+  - src: ./dist/collector-linux
+    dst: /usr/bin/eight-collector
+    file_info:
+      mode: 0755
+  # A USER unit (systemctl --user): the witness must run as the user whose tmux
+  # panes it watches; a root system service would see none of them.
+  - src: ./eight-collector.service
+    dst: /usr/lib/systemd/user/eight-collector.service
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./postinstall.sh
+  preremove: ./preremove.sh
