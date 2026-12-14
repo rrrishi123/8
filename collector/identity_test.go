@@ -76,7 +76,7 @@ func TestHandleIdentity_Guard(t *testing.T) {
 func isolateMindTest(t *testing.T, script string) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	if err := os.MkdirAll(filepath.Join(home, ".8"), 0o755); err != nil {
 		t.Fatal(err)

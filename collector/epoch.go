@@ -54,7 +54,7 @@ type epFP struct {
 	at time.Time
 }
 
-func epochFile() string { return os.ExpandEnv("$HOME/.8/epoch.json") }
+func epochFile() string { return eightPath("epoch.json") }
 
 func epochLoad() {
 	if epLoaded {

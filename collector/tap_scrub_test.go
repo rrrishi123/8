@@ -49,7 +49,7 @@ func TestTapScrubPattern(t *testing.T) {
 
 func TestEnsureStreamDirTightensLegacyPerms(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	legacy := filepath.Join(home, ".8", "stream")
 	if err := os.MkdirAll(legacy, 0o755); err != nil { // the pre-#10250 layout
 		t.Fatal(err)

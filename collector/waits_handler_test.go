@@ -15,7 +15,7 @@ import (
 // not silently at the first beat.
 func TestWaitHandlerLoopbackAndRegex(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".8", "ledger"), 0o755); err != nil {
 		t.Fatal(err)
 	}

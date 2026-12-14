@@ -50,7 +50,7 @@ const (
 	socialOfferKind = "social"
 )
 
-func socialSeenFile() string { return os.ExpandEnv("$HOME/.8/social-seen.json") }
+func socialSeenFile() string { return eightPath("social-seen.json") }
 
 // socialSeenLoad — once per process: the cursors survive a restart.
 func socialSeenLoad() {
@@ -82,7 +82,7 @@ func socialSeenSave() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	_ = os.MkdirAll(eightHome(), 0o755)
 	_ = writeFileAtomic(socialSeenFile(), b, 0o644)
 }
 

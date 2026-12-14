@@ -6,7 +6,7 @@ mode="${1:?usage: fleet-agent-install.sh native|colima}"
 case "$mode" in native|colima) ;; *) echo 'mode must be native or colima' >&2; exit 1;; esac
 node_bin="$(command -v node)"
 command -v gh >/dev/null
-state="${FLEET_STATE_DIR:-$HOME/.8/fleet/$mode}"
+state="${FLEET_STATE_DIR:-${EIGHT_HOME:-$HOME/.8}/fleet/$mode}"
 mkdir -p "$state"
 chmod 700 "$state"
 config="$state/agent.env"

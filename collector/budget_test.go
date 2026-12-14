@@ -12,7 +12,7 @@ func TestBudgetWorkingDir(t *testing.T) {
 	if err := os.Mkdir(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	t.Setenv("EIGHT_REPO", "")
 	t.Setenv("EIGHT_BUDGET_DIR", "")
 	if got, err := budgetWorkingDir(); err != nil || got != home {

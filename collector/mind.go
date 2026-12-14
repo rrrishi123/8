@@ -46,7 +46,7 @@ var healMu sync.Mutex
 // session/win/pane). eight.db is the cold store restore rebuilds from.
 func dbSeatNames() map[string]string {
 	m := map[string]string{}
-	out, err := exec.Command("sqlite3", os.ExpandEnv("$HOME/.8/eight.db"),
+	out, err := exec.Command("sqlite3", eightPath("eight.db"),
 		"select session||':'||win||'.'||pane, coalesce(nullif(canonical_name,''), nullif(role,'')) from panes where canonical_name<>'' or role<>'';").Output()
 	if err != nil {
 		return m
@@ -75,7 +75,7 @@ func (c *collector) healRole(name, seat, newUUID string) {
 		}
 	}
 	// identity.json (uuid + jsonl)
-	idf := os.ExpandEnv("$HOME/.8/identity.json")
+	idf := eightPath("identity.json")
 	if b, err := os.ReadFile(idf); err == nil {
 		var m map[string]json.RawMessage
 		if json.Unmarshal(b, &m) == nil {
@@ -99,7 +99,7 @@ func (c *collector) healRole(name, seat, newUUID string) {
 	if seat != "" {
 		parts := strings.FieldsFunc(seat, func(r rune) bool { return r == ':' || r == '.' })
 		if len(parts) == 3 {
-			exec.Command("sqlite3", os.ExpandEnv("$HOME/.8/eight.db"),
+			exec.Command("sqlite3", eightPath("eight.db"),
 				fmt.Sprintf("update panes set claude_uuid=%s, jsonl_path=%s where session=%s and win=%s and pane=%s;",
 					sqlStr(newUUID), sqlStr(jsonlForUUID(newUUID)), sqlStr(parts[0]), parts[1], parts[2])).Run()
 		}
@@ -221,7 +221,7 @@ func (c *collector) setName(newName, seat, uuid, source string) (string, error) 
 		os.WriteFile(rolesFile(), nb, 0o644)
 	}
 	// identity.json entry
-	idf := os.ExpandEnv("$HOME/.8/identity.json")
+	idf := eightPath("identity.json")
 	im := map[string]json.RawMessage{}
 	if b, err := os.ReadFile(idf); err == nil {
 		json.Unmarshal(b, &im)
@@ -236,7 +236,7 @@ func (c *collector) setName(newName, seat, uuid, source string) (string, error) 
 	}
 	// eight.db canonical_name at the seat
 	if parts := strings.FieldsFunc(seat, func(r rune) bool { return r == ':' || r == '.' }); len(parts) == 3 {
-		exec.Command("sqlite3", os.ExpandEnv("$HOME/.8/eight.db"),
+		exec.Command("sqlite3", eightPath("eight.db"),
 			fmt.Sprintf("update panes set canonical_name=%s, role=%s where session=%s and win=%s and pane=%s;", sqlStr(newName), sqlStr(newName), sqlStr(parts[0]), parts[1], parts[2])).Run()
 	}
 	c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"mind.name","params":{"name":%q,"was":%q,"seat":%q,"uuid":%q}}}`, newName, old, seat, uuid))

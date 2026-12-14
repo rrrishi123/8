@@ -43,7 +43,7 @@ var (
 	lastNudge = map[string]time.Time{}
 )
 
-func inboxDir() string { return os.ExpandEnv("$HOME/.8/inbox") }
+func inboxDir() string { return eightPath("inbox") }
 func inboxPath(key string) string {
 	return inboxDir() + "/" + strings.ReplaceAll(key, "%", "pane-") + ".json"
 }

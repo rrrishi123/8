@@ -72,8 +72,8 @@ func TestRemintItems(t *testing.T) {
 }
 
 func TestPlaylistScope(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	isolateHome(t, t.TempDir())
+	os.MkdirAll(eightHome(), 0o755)
 	if playlistScope() != nil {
 		t.Fatal("no file -> nil scope")
 	}
@@ -114,8 +114,8 @@ func TestKind(t *testing.T) {
 	if !isRecordItem(workItem{Text: "[FINDING] legacy"}) || isRecordItem(workItem{Text: "legacy task"}) {
 		t.Fatal("blank kind falls back to the prefix guess")
 	}
-	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	isolateHome(t, t.TempDir())
+	os.MkdirAll(eightHome(), 0o755)
 	writeWork([]workItem{{ID: 1, Text: "[ACT (x)] old record"}, {ID: 2, Text: "old task"}})
 	var got []workItem
 	b, _ := os.ReadFile(workFile())
@@ -146,7 +146,7 @@ func TestWSFrameAndUsage(t *testing.T) {
 }
 
 func TestSessionIDFor(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	os.MkdirAll(os.ExpandEnv("$HOME/.claude/sessions"), 0o755)
 	os.WriteFile(os.ExpandEnv("$HOME/.claude/sessions/4242.json"), []byte(`{"pid":4242,"sessionId":"f9129044-e1f3-4ff4-862a-fe4dcb1cdbda","tmux":"sess1:@4.%24"}`), 0o644)
 	if sessionIDFor("4242") != "f9129044-e1f3-4ff4-862a-fe4dcb1cdbda" || sessionIDFor("1") != "" {

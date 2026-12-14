@@ -13,9 +13,9 @@ import (
 // take = doing+acked by the mind; decline = back to the pool, on the record.
 // Runs against a temp HOME with a dead pane id, so nothing is ever typed.
 func TestInboxOfferTakeDecline(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	t.Setenv("EIGHT_NO_SUMMON", "1")
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	items := []workItem{
 		{ID: 1, Text: "first", Status: "todo", By: "%9", Assignee: "%99"},
 		{ID: 2, Text: "second", Status: "todo", By: "%9", Assignee: "%99"},

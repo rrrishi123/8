@@ -14,7 +14,7 @@ import (
 // restart so nothing is re-sent or lost. No tmux, no live pane.
 func TestDigestReachesBusyThenIdleMind(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	if err := os.MkdirAll(home+"/.8/inbox", 0o755); err != nil {
 		t.Fatal(err)
 	}

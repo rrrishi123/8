@@ -30,6 +30,7 @@ func TestRedirectTab(t *testing.T) {
 // POST /focus {"human_view":…} is a REPORT: it is stored and returned with its
 // own seq, needs no context, and never moves the hero (focusContext/focusSeq).
 func TestFocusHumanViewReport(t *testing.T) {
+	isolateHome(t, t.TempDir()) // handleFocus records a focus.point act → requests.ndjson must not land in real state
 	c := newCollector(nil)
 	c.setFocus("chrome", "HERO1") // an agent pointed the human at a card; seq=1
 

@@ -89,7 +89,7 @@ say "session and a CHANNEL command drives it — every frame witnessed the same 
 
 hr "7 · isolation — the production witness is untouched"
 grep -q '\[demo\]' "$TMP/.8/work.json" 2>/dev/null && ev "wrote the throwaway ledger $TMP/.8/work.json"
-if [ -f "$HOME/.8/work.json" ] && grep -q '\[demo\] a witnessed call' "$HOME/.8/work.json" 2>/dev/null; then
+if [ -f "${EIGHT_HOME:-$HOME/.8}/work.json" ] && grep -q '\[demo\] a witnessed call' "${EIGHT_HOME:-$HOME/.8}/work.json" 2>/dev/null; then
   say "LEAK: a demo act reached production ~/.8 (bug)"
 else
   ev "production ~/.8 never touched ✓"

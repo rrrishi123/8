@@ -125,7 +125,7 @@ func withViaPeer(t *testing.T, host, addr, extra string) {
 // a frame with no subscriber is dropped; "I drove that" must survive.
 func TestViaForwardsStampsAndRecordsInput(t *testing.T) {
 	t.Setenv("PEER_HOST", "mac-test")
-	t.Setenv("HOME", t.TempDir()) // record() appends under $HOME/.8 — keep it out of the real ledger
+	isolateHome(t, t.TempDir()) // record() appends under $HOME/.8 — keep it out of the real ledger
 	var got struct{ method, path, query, actor, via, body string }
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var sb strings.Builder

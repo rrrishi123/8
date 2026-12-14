@@ -71,12 +71,6 @@ func strv(p *string) string {
 	return *p
 }
 
-func eightHome() string {
-	if v := os.Getenv("EIGHT_HOME"); v != "" {
-		return v
-	}
-	return os.ExpandEnv("$HOME/.8")
-}
 func nodesFile() string { return filepath.Join(eightHome(), "browser-nodes.json") }
 
 // readNodesFile — the producer's registry, if any. Missing → nil, honestly.
@@ -417,7 +411,7 @@ func channelBin() string {
 	for _, p := range []string{
 		os.Getenv("EIGHT_CHANNEL_BIN"),
 		filepath.Join(repoRoot(), "http-mcp", ".bin", "channel"),
-		os.ExpandEnv("$HOME/.8/bin/channel"),
+		eightPath("bin/channel"),
 	} {
 		if p == "" {
 			continue

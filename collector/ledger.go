@@ -286,7 +286,7 @@ func flipActor(by string, r *http.Request) string {
 	return ""
 }
 
-func workFile() string { return os.ExpandEnv("$HOME/.8/work.json") }
+func workFile() string { return eightPath("work.json") }
 
 // writeWork persists the ledger ATOMICALLY (#402): temp file + rename in the
 // same directory (same fs -> rename is atomic), so no reader — locked,
@@ -327,7 +327,7 @@ func writeWork(items []workItem) {
 			return // refuse to zero a populated ledger
 		}
 	}
-	dir := os.ExpandEnv("$HOME/.8")
+	dir := eightHome()
 	os.MkdirAll(dir, 0o755)
 	if err := durableWrite(dir, workFile(), b); err != nil {
 		return
@@ -343,7 +343,7 @@ func firstN(s string, n int) string {
 
 // PLAYLIST — a persisted flag: when on, completing a task auto-pulls the next
 // unblocked todo and summons it (run the queue hands-free, like a playlist).
-func playlistFile() string { return os.ExpandEnv("$HOME/.8/playlist.on") }
+func playlistFile() string { return eightPath("playlist.on") }
 func playlistOn() bool     { _, err := os.Stat(playlistFile()); return err == nil }
 
 // playlistScope — WHO the playlist may dispatch to (2026-09-15): the flag file
@@ -373,7 +373,7 @@ func inScope(scope map[string]bool, pane, uuid string) bool {
 
 func (c *collector) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("on"); v != "" {
-		os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+		os.MkdirAll(eightHome(), 0o755)
 		if v == "1" {
 			body := "on"
 			if sc := strings.TrimSpace(r.URL.Query().Get("scope")); sc != "" { // ?scope=%9,uuid,... : only these lanes play
@@ -874,7 +874,7 @@ func (c *collector) summon(item workItem, reason string) bool {
 func (c *collector) summonTyped(item workItem, reason string) bool {
 	pane := resolveAssignee(item.Assignee) // role/uuid/%N -> current live pane
 	if pane == "" {
-		if wb, err := os.ReadFile(os.ExpandEnv("$HOME/.8/worker.json")); err == nil {
+		if wb, err := os.ReadFile(eightPath("worker.json")); err == nil {
 			var wk struct{ Pane, Agent string }
 			if json.Unmarshal(wb, &wk) == nil {
 				pane = wk.Pane

@@ -50,7 +50,7 @@ func prepareCDPSeat(root string, s substrate) error {
 	channel := ""
 	for _, candidate := range []string{
 		filepath.Join(root, "http-mcp", ".bin", "channel"),
-		os.ExpandEnv("$HOME/.8/bin/channel"),
+		eightPath("bin/channel"),
 		look("channel"),
 	} {
 		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {

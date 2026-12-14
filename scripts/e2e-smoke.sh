@@ -7,7 +7,7 @@
 # release object.
 #
 # ISOLATION (non-negotiable): every ~/.8 path is $HOME-derived (workFile() =
-# $HOME/.8/work.json), so we run the collector under a TEMP HOME on a spare port
+# ${EIGHT_HOME:-$HOME/.8}/work.json), so we run the collector under a TEMP HOME on a spare port
 # with no brokers/gecko. It writes a throwaway ledger and NEVER touches the
 # production witness or ~/.8. Verified at the end.
 #
@@ -66,6 +66,6 @@ curl -s -m 4 "$H/work" | grep -q "$marker" && grn "record reads back from /work 
 
 # --- isolation proof: wrote the TEMP ledger, NOT the production one ---
 grep -q "$marker" "$TMP/.8/work.json" 2>/dev/null && grn "wrote isolated $TMP/.8/work.json" || red "isolated ledger missing the record"
-if [ -f "$HOME/.8/work.json" ] && grep -q "$marker" "$HOME/.8/work.json" 2>/dev/null; then red "LEAK: marker landed in production ~/.8/work.json"; else grn "production ~/.8 untouched"; fi
+if [ -f "${EIGHT_HOME:-$HOME/.8}/work.json" ] && grep -q "$marker" "${EIGHT_HOME:-$HOME/.8}/work.json" 2>/dev/null; then red "LEAK: marker landed in production ~/.8/work.json"; else grn "production ~/.8 untouched"; fi
 
 [ "$fail" = 0 ] && { grn "== E2E GREEN: CALL atom round-trips and the witness inscribes it =="; exit 0; } || { red "== E2E RED =="; exit 1; }

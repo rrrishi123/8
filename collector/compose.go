@@ -40,7 +40,7 @@ type composeReq struct {
 
 func composeVersion() string {
 	// mirror a live session file's version so the resume is not rejected
-	if b, err := os.ReadFile(os.ExpandEnv("$HOME/.8/sessions-version")); err == nil {
+	if b, err := os.ReadFile(eightPath("sessions-version")); err == nil {
 		if v := strings.TrimSpace(string(b)); v != "" {
 			return v
 		}

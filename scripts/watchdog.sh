@@ -23,8 +23,8 @@ TABS_FILE="${TABS_FILE:-$HOME/.8-tabs.txt}"
 # an overridden profile the pgrep below never matched: the ALIVE branch (tab-save
 # + graceful collector-revive) never ran and the loop churned up.sh every cycle.
 # Derive the marker the same way up.sh does so we track whatever profile is live.
-[ -f "$HOME/.8/up.env" ] && . "$HOME/.8/up.env"
-PROFILE_MARK="$(basename "${EIGHT_FF_PROFILE:-$HOME/.8/firefox-profile}")"
+[ -f "${EIGHT_HOME:-$HOME/.8}/up.env" ] && . "${EIGHT_HOME:-$HOME/.8}/up.env"
+PROFILE_MARK="$(basename "${EIGHT_FF_PROFILE:-${EIGHT_HOME:-$HOME/.8}/firefox-profile}")"
 
 # SINGLETON (pid-owned mkdir-lock, dead-owner stolen) — exactly one watchdog.
 # up.sh spawns a watchdog per revive and a detached one can outlive for days;
@@ -124,8 +124,8 @@ while true; do
       # tmux socket, the collector must witness THAT server across revives — else
       # it defaults to $TMUX (the default server) and goes blind to the reborn
       # fleet on eight2. Absent file = inherit env (pre-rebirth behaviour).
-      WT=""; [ -f "$HOME/.8/witness-tmux.env" ] && WT="TMUX=$(cat "$HOME/.8/witness-tmux.env")"
-      env $WT nohup collector/collector -listen :7070 -brokers "$BRK" -gecko "http://127.0.0.1:4444/session/$SID" -session-file "$HOME/.8/gecko.json" >/tmp/collector-8.log 2>&1 &
+      WT=""; [ -f "${EIGHT_HOME:-$HOME/.8}/witness-tmux.env" ] && WT="TMUX=$(cat "${EIGHT_HOME:-$HOME/.8}/witness-tmux.env")"
+      env $WT nohup collector/collector -listen :7070 -brokers "$BRK" -gecko "http://127.0.0.1:4444/session/$SID" -session-file "${EIGHT_HOME:-$HOME/.8}/gecko.json" >/tmp/collector-8.log 2>&1 &
     fi
   else
     # Firefox PROCESS is GONE -> genuinely dead. Two consecutive to ride out a
@@ -142,7 +142,7 @@ while true; do
   # NAME HEAL: re-stamp @mind (durable uuid->name) onto whatever %N each family
   # session now holds. %N re-mints on a tmux SERVER restart and blanks @mind; this
   # restores visible identity within a tick, independent of the collector's sync.
-  [ -x "$HOME/.8/heal-names.sh" ] && bash "$HOME/.8/heal-names.sh" >/dev/null 2>&1
+  [ -x "${EIGHT_HOME:-$HOME/.8}/heal-names.sh" ] && bash "${EIGHT_HOME:-$HOME/.8}/heal-names.sh" >/dev/null 2>&1
 
   # PEER-BEAT liveness — keep this host's federation heartbeats alive so the
   # portal never loses a node to a crashed beat (same per-host singleton lock the
@@ -153,7 +153,7 @@ while true; do
   # colima hub pair. (Fixes: the Linux peer's beat had no supervisor entry, so a crash/
   # reboot dropped it from /peers with nothing to revive it.)
   _specs="mac: colima:HOSTRES_CMD=$(pwd)/scripts/colima-hostres.sh"
-  [ -f "$HOME/.8/peer-beat.env" ] && . "$HOME/.8/peer-beat.env"
+  [ -f "${EIGHT_HOME:-$HOME/.8}/peer-beat.env" ] && . "${EIGHT_HOME:-$HOME/.8}/peer-beat.env"
   for spec in ${BEAT_SPECS:-$_specs}; do
     ph="${spec%%:*}"; extra="${spec#*:}"; lock="/tmp/8-peerbeat.$ph.lockdir"
     if [ -d "$lock" ] && kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then continue; fi

@@ -287,7 +287,7 @@ func runUp() {
 func wireBin(root string) string {
 	for _, p := range []string{
 		filepath.Join(root, "http-mcp", ".bin", "wire"),
-		os.ExpandEnv("$HOME/.8/bin/wire"),
+		eightPath("bin/wire"),
 	} {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
@@ -379,7 +379,7 @@ func packUpEngine(root, engine string, port int, bin string) {
 // own argv, so `up` boots and `watch` revives the collector WIRED the way the
 // operator last ran it (brokers, gecko session, session-file), never bare. A
 // faithful copy of argv beats reconstructing flags.
-func bootFile() string { return os.ExpandEnv("$HOME/.8/boot.json") }
+func bootFile() string { return eightPath("boot.json") }
 
 func persistBootArgs() {
 	// Only the canonical :7070 witness owns the shared revive config (boot.json).
@@ -391,7 +391,7 @@ func persistBootArgs() {
 	if !ownsBootConfig(os.Args[1:]) {
 		return
 	}
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	os.MkdirAll(eightHome(), 0o755)
 	if b, err := json.Marshal(os.Args[1:]); err == nil {
 		_ = os.WriteFile(bootFile(), b, 0o644)
 	}
@@ -423,7 +423,7 @@ func collectorArgs() []string {
 	if portUp("127.0.0.1:4445") {
 		args = append(args, "-brokers", "fox=http://127.0.0.1:4445")
 	}
-	if sf := os.ExpandEnv("$HOME/.8/gecko.json"); func() bool { _, e := os.Stat(sf); return e == nil }() {
+	if sf := eightPath("gecko.json"); func() bool { _, e := os.Stat(sf); return e == nil }() {
 		args = append(args, "-session-file", sf)
 	}
 	return args

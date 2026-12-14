@@ -16,7 +16,7 @@ import (
 // tip is unchanged. Every S2 receipt (ack.ref = ledger id) rests on this floor.
 func TestWorkPostNeverAcksNothing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".8"), 0o755); err != nil {
 		t.Fatal(err)
 	}

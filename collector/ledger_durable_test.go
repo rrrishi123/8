@@ -25,8 +25,8 @@ func TestDurableWriteRoundTrip(t *testing.T) {
 }
 
 func TestLedgerCorruptStateReadsDisk(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	isolateHome(t, t.TempDir())
+	os.MkdirAll(eightHome(), 0o755)
 	if lc, _ := ledgerCorruptState(); lc {
 		t.Fatal("no file => not corrupt")
 	}
@@ -41,8 +41,8 @@ func TestLedgerCorruptStateReadsDisk(t *testing.T) {
 }
 
 func TestWriteWorkRefusesOverCorrupt(t *testing.T) { // the probe the pack ran against e6d83c0
-	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	isolateHome(t, t.TempDir())
+	os.MkdirAll(eightHome(), 0o755)
 	torn := []byte(`[{"id":1,"text":"keep"},{"id":2,`)
 	os.WriteFile(workFile(), torn, 0o644)
 	writeWork([]workItem{{ID: 3, Text: "new add", Kind: "task"}}) // reader saw [] and appended
@@ -56,8 +56,8 @@ func TestWriteWorkRefusesOverCorrupt(t *testing.T) { // the probe the pack ran a
 }
 
 func TestWriteWorkRefusesEmptyOverNonEmpty(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	os.MkdirAll(os.ExpandEnv("$HOME/.8"), 0o755)
+	isolateHome(t, t.TempDir())
+	os.MkdirAll(eightHome(), 0o755)
 	writeWork([]workItem{{ID: 1, Text: "keep", Kind: "task"}, {ID: 2, Text: "me", Kind: "task"}})
 	writeWork(nil)
 	b, _ := os.ReadFile(workFile())

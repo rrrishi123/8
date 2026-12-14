@@ -14,7 +14,7 @@
 #
 # One pass per invocation. Loop:  while true; do self-prompt.sh; sleep 240; done
 set -uo pipefail
-LEDGER="${LEDGER_DIR:-$HOME/.8/ledger}"
+LEDGER="${LEDGER_DIR:-${EIGHT_HOME:-$HOME/.8}/ledger}"
 PANES="${SELF_PROMPT_PANES:-%8 %9 %10 %11}"
 SPEC="$HOME/Desktop/repos/flutter-kaleidoscope/specimen"
 # idle — safe to inject ONLY when the pane is (a) not generating, (b) has NO
