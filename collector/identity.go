@@ -582,6 +582,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		Name    string   `json:"name,omitempty"`
 		Aliases []string `json:"aliases,omitempty"`
 		At      string   `json:"declared_at,omitempty"`
+		Account string   `json:"account,omitempty"` // the seat's CLAUDE_CONFIG_DIR, read from its process env (identity_account.go): twins of one uuid differ here
 	}
 	pidOf := map[string]string{}
 	if tb := tmuxBin(); tb != "" {
@@ -596,13 +597,25 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	uu := paneUUIDs()
 	seenUUID := map[string]bool{}
 	out := []row{}
-	for _, p := range tmuxPanes() {
+	panes := tmuxPanes()
+	var pids []string
+	for _, p := range panes {
+		if pid := pidOf[p.ID]; pid != "" {
+			pids = append(pids, pid)
+		}
+	}
+	accounts := accountsForPids(pids) // one ps call: which account each seat runs under (identity_account.go)
+	for _, p := range panes {
 		uuid := uu[pidOf[p.ID]]
 		name, aliases := nameForUUID(uuid)
 		if uuid != "" {
 			seenUUID[uuid] = true
 		}
-		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases})
+		acct := ""
+		if uuid != "" { // only a mind's seat carries an account; shells and pilots do not
+			acct = accounts[pidOf[p.ID]]
+		}
+		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct})
 	}
 	declMu.Lock()
 	for u, d := range declared {
