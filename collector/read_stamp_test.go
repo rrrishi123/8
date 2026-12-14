@@ -17,7 +17,7 @@ import (
 // exact spelling split that double-counted a vote on the cut proposal (#9854).
 func TestReadStamps(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".8"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -1489,7 +1489,9 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeWork(items)
-		c.socialKick() // #10658: a new record reaches whoever is idle now; the tick remains the catch-up
+		if !(p.Read && p.Ack == "" && p.Status == "") { // a read-stamp is not new content (#9863): no digest kick for "I have seen this"
+			c.socialKick() // #10658: a new record reaches whoever is idle now; the tick remains the catch-up
+		}
 		// LEAN ACK (#278, #313) — a POST returns the affected count AND the affected
 		// item's id, NOT the whole 164KB ledger. id is TOLD, never inferred from n
 		// (id=n is a coincidence that dies on first deletion). id is never 0 here (T11).
