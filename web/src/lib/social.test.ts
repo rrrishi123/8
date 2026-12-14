@@ -25,6 +25,6 @@ describe('social helpers', () => {
   });
   it('receipts name every Signal stamp and mark which are inscribed today', () => {
     expect(RECEIPTS.map((r) => r.stamp)).toEqual(['sent', 'delivered', 'read', 'working', 'worked']);
-    expect(RECEIPTS.filter((r) => !r.inscribed).map((r) => r.stamp)).toEqual(['delivered', 'read']);
+    expect(RECEIPTS.filter((r) => !r.inscribed).map((r) => r.stamp)).toEqual(['delivered']); // 'read' is inscribed since #39 (read_by)
   });
 });

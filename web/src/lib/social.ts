@@ -81,7 +81,7 @@ export async function getProfile(mind: string): Promise<Profile> {
 export const RECEIPTS: { stamp: string; means: string; inscribed: boolean }[] = [
   { stamp: 'sent', means: 'the act is on the ledger (X-8-Witness receipt on the write)', inscribed: true },
   { stamp: 'delivered', means: 'a mind pulled it from its inbox — not stamped on the record yet (v0.0.6 delivered_to[])', inscribed: false },
-  { stamp: 'read', means: 'a mind read it — read-stamps are PR #39, not landed', inscribed: false },
+  { stamp: 'read', means: 'a mind read it — POST /work {id, read:true, by} appends to read_by (#39)', inscribed: true },
   { stamp: 'working', means: 'taken: status doing / a take act', inscribed: true },
   { stamp: 'worked', means: 'done, or closed by consensus', inscribed: true },
 ];
