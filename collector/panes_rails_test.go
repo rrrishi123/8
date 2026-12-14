@@ -90,3 +90,37 @@ func TestCallerPaneBarePaneID(t *testing.T) {
 		t.Fatalf("callerPane(\"\") = %q", got)
 	}
 }
+
+// R2 (#10755): an X-8-Actor that is not a mind of this hub drives nothing — every
+// target denied with rail:foreign-actor, explicit list or fan-out alike.
+func TestForeignActorRail(t *testing.T) {
+	cmdOf := map[string]string{"%12": "claude.exe", "%82": "claude.exe"}
+	ok, denied := applyRails([]string{"%12", "%82"}, railCtx{cmdOf: cmdOf, explicit: true, foreign: true})
+	if len(ok) != 0 || len(denied) != 2 || denied[0].Why != "rail:foreign-actor" || denied[1].Why != "rail:foreign-actor" {
+		t.Fatalf("foreign explicit: ok=%v denied=%v", ok, denied)
+	}
+	ok, denied = applyRails([]string{"%12", "%82"}, railCtx{cmdOf: cmdOf, explicit: false, foreign: true, optedIn: func(string) bool { return true }})
+	if len(ok) != 0 || len(denied) != 2 {
+		t.Fatalf("foreign fan-out: ok=%v denied=%v", ok, denied)
+	}
+	livePanes := map[string]bool{"%12": true}
+	liveUUIDs := map[string]bool{"7261eb6b-b097-46bb-93d0-71cc54d95684": true}
+	declaredHere := map[string]bool{"818c3f5e-997c-4c05-a9e3-61d87d1d5057": true}
+	resolve := func(l string) string {
+		return map[string]string{"philo": "7261eb6b-b097-46bb-93d0-71cc54d95684", "sibling-1": "818c3f5e-997c-4c05-a9e3-61d87d1d5057"}[l]
+	}
+	for actor, want := range map[string]bool{
+		"%12":                                  true,  // a pane on this server
+		"%999":                                 false, // a pane id that is not here (another tmux server, e.g. fedB)
+		"philo":                                true,  // declared name folding to a live uuid
+		"sibling-1":                            true,  // declared here, seat currently down
+		"7261eb6b-b097-46bb-93d0-71cc54d95684": true,  // the live uuid itself
+		"e125a3b2-1b87-48f3-a2bd-dda4d89c56e1": false, // a uuid neither live nor declared here
+		"peer-join/omarchy":                    false, // a peer actor
+		"":                                     false, // undeclared (the handler allows it from loopback only)
+	} {
+		if got := hubActor(actor, livePanes, liveUUIDs, declaredHere, resolve); got != want {
+			t.Errorf("hubActor(%q) = %v, want %v", actor, got, want)
+		}
+	}
+}

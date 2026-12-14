@@ -86,3 +86,20 @@ func TestFocusHumanViewReport(t *testing.T) {
 		t.Fatalf("hero POST broken: %d %v", code, out)
 	}
 }
+
+// R1 (#10755): an OAuth hop's code=/state=/token= VALUES are never inscribed in
+// the manifest; keys stay so the record remains legible. Non-hop URLs untouched.
+func TestRedactTabURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://localhost:58285/callback?code=YLvlyzgx&state=ofcBOXyq":          "http://localhost:58285/callback?code=<redacted>&state=<redacted>",
+		"https://site/oauth2/redirect?url=http%3A%2F%2Fx&state=s1&code=c1#frag": "https://site/oauth2/redirect?url=http%3A%2F%2Fx&state=<redacted>&code=<redacted>#frag",
+		"https://app/page?access_token=abc&x=1":                                 "https://app/page?access_token=<redacted>&x=1",
+		"http://localhost:8088/#c=tcb34o":                                       "http://localhost:8088/#c=tcb34o",
+		"https://github.com/rrrishi123/8?tab=readme":                            "https://github.com/rrrishi123/8?tab=readme",
+		"https://docs.example.com/callbacks":                                    "https://docs.example.com/callbacks",
+	} {
+		if got := redactTabURL(in); got != want {
+			t.Errorf("redactTabURL(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}

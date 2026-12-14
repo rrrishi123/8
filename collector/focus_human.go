@@ -54,6 +54,46 @@ func (c *collector) getHumanView() (humanView, bool) {
 	return c.humanView, c.humanView.Seq > 0
 }
 
+// redactTabURL — R1 (#10755): the manifest is served unauthenticated on a
+// LAN-bound port and persisted to ~/.8/manifest.json, and an OAuth hop's URL
+// carries credential-shaped query values (code=, state=, token=…). The record
+// keeps the KEY and drops the VALUE, so the shape stays legible ("this was a
+// callback") and nothing secret is inscribed. Applied where the URL is STORED,
+// so the on-disk manifest is clean too. Pure.
+func redactTabURL(raw string) string {
+	q := strings.IndexByte(raw, '?')
+	if q < 0 {
+		return raw
+	}
+	lower := strings.ToLower(raw)
+	hot := redirectTab(raw)
+	for _, k := range []string{"access_token=", "id_token=", "refresh_token=", "token="} {
+		if strings.Contains(lower[q:], "?"+k) || strings.Contains(lower[q:], "&"+k) {
+			hot = true
+		}
+	}
+	if !hot {
+		return raw
+	}
+	base, query := raw[:q], raw[q+1:]
+	frag := ""
+	if h := strings.IndexByte(query, '#'); h >= 0 {
+		query, frag = query[:h], query[h:]
+	}
+	parts := strings.Split(query, "&")
+	for i, p := range parts {
+		k, _, has := strings.Cut(p, "=")
+		if !has {
+			continue
+		}
+		switch strings.ToLower(k) {
+		case "code", "state", "token", "access_token", "id_token", "refresh_token", "session_state", "nonce":
+			parts[i] = k + "=<redacted>"
+		}
+	}
+	return base + "?" + strings.Join(parts, "&") + frag
+}
+
 // redirectTab — is this tab a transient auth hop rather than a place a human
 // reads? OAuth callbacks and redirect bounces (…/callback?code=…, …/oauth2/
 // redirect?…, …?state=…&code=…) are visible for a second and then either close
