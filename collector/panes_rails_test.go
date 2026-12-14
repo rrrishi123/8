@@ -116,7 +116,7 @@ func TestForeignActorRail(t *testing.T) {
 		"sibling-1":                            true,  // declared here, seat currently down
 		"7261eb6b-b097-46bb-93d0-71cc54d95684": true,  // the live uuid itself
 		"e125a3b2-1b87-48f3-a2bd-dda4d89c56e1": false, // a uuid neither live nor declared here
-		"peer-join/omarchy":                    false, // a peer actor
+		"peer-join/otherhost":                  false, // a peer actor (a host name the leak guard does not know)
 		"":                                     false, // undeclared (the handler allows it from loopback only)
 	} {
 		if got := hubActor(actor, livePanes, liveUUIDs, declaredHere, resolve); got != want {
