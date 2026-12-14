@@ -104,18 +104,18 @@ func TestForeignActorRail(t *testing.T) {
 		t.Fatalf("foreign fan-out: ok=%v denied=%v", ok, denied)
 	}
 	livePanes := map[string]bool{"%12": true}
-	liveUUIDs := map[string]bool{"7261eb6b-b097-46bb-93d0-71cc54d95684": true}
-	declaredHere := map[string]bool{"818c3f5e-997c-4c05-a9e3-61d87d1d5057": true}
+	liveUUIDs := map[string]bool{"7261eb6b-0000-4000-8000-000000000012": true}
+	declaredHere := map[string]bool{"818c3f5e-0000-4000-8000-000000000082": true}
 	resolve := func(l string) string {
-		return map[string]string{"philo": "7261eb6b-b097-46bb-93d0-71cc54d95684", "sibling-1": "818c3f5e-997c-4c05-a9e3-61d87d1d5057"}[l]
+		return map[string]string{"philo": "7261eb6b-0000-4000-8000-000000000012", "sibling-1": "818c3f5e-0000-4000-8000-000000000082"}[l]
 	}
 	for actor, want := range map[string]bool{
 		"%12":                                  true,  // a pane on this server
 		"%999":                                 false, // a pane id that is not here (another tmux server, e.g. fedB)
 		"philo":                                true,  // declared name folding to a live uuid
 		"sibling-1":                            true,  // declared here, seat currently down
-		"7261eb6b-b097-46bb-93d0-71cc54d95684": true,  // the live uuid itself
-		"e125a3b2-1b87-48f3-a2bd-dda4d89c56e1": false, // a uuid neither live nor declared here
+		"7261eb6b-0000-4000-8000-000000000012": true,  // the live uuid itself
+		"e125a3b2-0000-4000-8000-000000000013": false, // a uuid neither live nor declared here
 		"peer-join/otherhost":                  false, // a peer actor (a host name the leak guard does not know)
 		"":                                     false, // undeclared (the handler allows it from loopback only)
 	} {

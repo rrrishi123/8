@@ -118,7 +118,7 @@ func TestConsensusAckDedupesSpellings(t *testing.T) {
 func TestConsensusAckPaneSpellingFlipsNotPhantoms(t *testing.T) {
 	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "cut", Kind: "task", Status: "blocked", FlippedBy: "consensus:disagree", Need: 5,
-		Acks: []ack{{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree", TS: "t0"}}}})
+		Acks: []ack{{By: "%9 (1255da01-0000-4000-8000-000000000083)", Verdict: "disagree", TS: "t0"}}}})
 	c := &collector{}
 	c.handleWork(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/work", strings.NewReader(`{"id":1,"ack":"agree","by":"higgs %9"}`)))
 	var items []workItem
@@ -140,12 +140,12 @@ func TestConsensusAckFlipsAllSameMindEntries(t *testing.T) {
 	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "cut", Kind: "task", Status: "blocked", FlippedBy: "consensus:disagree", Need: 2,
 		Acks: []ack{
-			{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree", TS: "t0"},
-			{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree", TS: "t1"},
+			{By: "%12 (7261eb6b-0000-4000-8000-000000000012)", Verdict: "agree", TS: "t0"},
+			{By: "%9 (1255da01-0000-4000-8000-000000000083)", Verdict: "disagree", TS: "t1"},
 			{By: "higgs %9", Verdict: "disagree", TS: "t2"}, // phantom from an older build
 		}}})
 	c := &collector{}
-	c.handleWork(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/work", strings.NewReader(`{"id":1,"ack":"agree","by":"%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)"}`)))
+	c.handleWork(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/work", strings.NewReader(`{"id":1,"ack":"agree","by":"%9 (1255da01-0000-4000-8000-000000000083)"}`)))
 	var items []workItem
 	b, _ := os.ReadFile(workFile())
 	json.Unmarshal(b, &items)
@@ -166,10 +166,10 @@ func TestConsensusAckFlipsAllSameMindEntries(t *testing.T) {
 func TestTallyVotesGate9812Verbatim(t *testing.T) {
 	isolateHome(t, t.TempDir())
 	agrees, disagrees := tallyVotes([]ack{
-		{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree"},
-		{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree"},
-		{By: "%13 (e125a3b2-1b87-48f3-a2bd-dda4d89c56e1)", Verdict: "agree"},
-		{By: "%8 (f9129044-e1f3-4ff4-862a-fe4dcb1cdbda)", Verdict: "disagree"},
+		{By: "%12 (7261eb6b-0000-4000-8000-000000000012)", Verdict: "agree"},
+		{By: "%9 (1255da01-0000-4000-8000-000000000083)", Verdict: "disagree"},
+		{By: "%13 (e125a3b2-0000-4000-8000-000000000013)", Verdict: "agree"},
+		{By: "%8 (f9129044-0000-4000-8000-000000000081)", Verdict: "disagree"},
 		{By: "%12", Verdict: "agree"},      // phantom: bare pane spelling of %12 (mine — flagged in #10089)
 		{By: "higgs %9", Verdict: "agree"}, // %9's lift under a uuid-less spelling (#10082)
 	})

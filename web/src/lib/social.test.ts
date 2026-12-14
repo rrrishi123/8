@@ -3,11 +3,11 @@ import { ageLabel, foldMind, threadOf, RECEIPTS } from './social';
 
 describe('social helpers', () => {
   it('foldMind takes the name, else the pane, else the uuid prefix', () => {
-    expect(foldMind('repos-0b %81 (f9129044-e1f3-4ff4-862a-fe4dcb1cdbda)')).toBe('repos-0b');
+    expect(foldMind('repos-0b %81 (f9129044-0000-4000-8000-000000000081)')).toBe('repos-0b');
     expect(foldMind('sibling-1 (818c3f5e), seat %82')).toBe('sibling-1');
     expect(foldMind('%80')).toBe('%80');
     expect(foldMind('%8 (f9129044)')).toBe('%8');
-    expect(foldMind('(e125a3b2-1b87-48f3-a2bd-dda4d89c56e1)')).toBe('e125a3b2');
+    expect(foldMind('(e125a3b2-0000-4000-8000-000000000013)')).toBe('e125a3b2');
     expect(foldMind('')).toBe('—');
   });
   it('ageLabel rounds to the largest unit', () => {

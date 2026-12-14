@@ -10,7 +10,7 @@ import (
 func TestKeyMintVerifyExpireDisclose(t *testing.T) {
 	now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
 	k := &keyring{now: func() time.Time { return now }, file: nil}
-	uuid := "f9129044-e1f3-4ff4-862a-fe4dcb1cdbda"
+	uuid := "f9129044-0000-4000-8000-000000000081"
 	ak := k.mint(uuid)
 	if len(ak.Key) != 32 || len(ak.KeyID) != 16 || ak.KeyID != keyIDOf(ak.Key) || !ak.Expires.Equal(now.Add(keyTTL)) {
 		t.Fatalf("mint shape wrong: %+v", ak)
@@ -49,12 +49,12 @@ func TestKeyMintVerifyExpireDisclose(t *testing.T) {
 func TestUUIDForActorSpellings(t *testing.T) {
 	pane := func(p string) string {
 		if p == "%8" {
-			return "f9129044-e1f3-4ff4-862a-fe4dcb1cdbda"
+			return "f9129044-0000-4000-8000-000000000081"
 		}
 		return ""
 	}
 	cases := map[string]string{
-		"%8 (f9129044-e1f3-4ff4-862a-fe4dcb1cdbda)": "f9129044",
+		"%8 (f9129044-0000-4000-8000-000000000081)": "f9129044",
 		"repos-0b %8 (f9129044)":                    "f9129044",
 		"%8":                                        "f9129044", // bare pane token resolves through the live map
 		"%99":                                       "",         // unknown pane: unresolvable, never grounded
@@ -72,11 +72,11 @@ func TestUUIDForActorSpellings(t *testing.T) {
 // second — visible before it is refused.
 func TestTallyGroundedIgnoresUngroundedForge(t *testing.T) {
 	acks := []ack{
-		{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree", Grounded: true, KeyID: "aaaaaaaa"},
-		{By: "%8 (f9129044-e1f3-4ff4-862a-fe4dcb1cdbda)", Verdict: "agree", Grounded: true, KeyID: "bbbbbbbb"},
-		{By: "aaaaaaaa-0000-0000-0000-000000000001", Verdict: "agree"}, // invented actor, no key
-		{By: "bbbbbbbb-0000-0000-0000-000000000002", Verdict: "agree"}, // invented actor, no key
-		{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree", Grounded: true, KeyID: "cccccccc"},
+		{By: "%12 (7261eb6b-0000-4000-8000-000000000012)", Verdict: "agree", Grounded: true, KeyID: "aaaaaaaa"},
+		{By: "%8 (f9129044-0000-4000-8000-000000000081)", Verdict: "agree", Grounded: true, KeyID: "bbbbbbbb"},
+		{By: "aaaaaaaa-0000-4000-8000-000000000001", Verdict: "agree"}, // invented actor, no key
+		{By: "bbbbbbbb-0000-4000-8000-000000000002", Verdict: "agree"}, // invented actor, no key
+		{By: "%9 (1255da01-0000-4000-8000-000000000083)", Verdict: "disagree", Grounded: true, KeyID: "cccccccc"},
 	}
 	if a, d := tallyVotes(acks); a != 4 || d != 1 {
 		t.Fatalf("advisory tally counts all minds: got %d/%d", a, d)
