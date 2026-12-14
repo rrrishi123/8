@@ -12,7 +12,7 @@ import (
 // the literal "$HOME/.8" must not creep back into this package.
 func TestEightHomeIsolates(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home) // the default would be here…
+	isolateHome(t, home) // the default would be here…
 	eh := filepath.Join(t.TempDir(), "state")
 	t.Setenv("EIGHT_HOME", eh) // …but EIGHT_HOME wins
 	t.Setenv("EIGHT_ALLOCATOR_ALLOWLIST", "")

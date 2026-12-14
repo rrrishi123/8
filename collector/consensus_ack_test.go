@@ -12,7 +12,7 @@ import (
 // #53: "does everyone agree" made mechanical. A Need=N item self-closes when N
 // distinct minds agree, de-dupes repeat acks, and a standing disagree holds it.
 func TestConsensusAckCloses(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "cut decision", Kind: "task", Status: "todo", Need: 2}})
 	c := &collector{}
 	post := func(body string) {
@@ -48,7 +48,7 @@ func TestConsensusAckCloses(t *testing.T) {
 // A disagree HOLDS (blocked) even past the agree count; withdrawing it (the mind
 // changes its verdict to agree) lets the item reach consensus and close.
 func TestConsensusDisagreeHoldsThenClears(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "d", Kind: "task", Status: "todo", Need: 2}})
 	c := &collector{}
 	post := func(body string) {
@@ -77,7 +77,7 @@ func TestConsensusDisagreeHoldsThenClears(t *testing.T) {
 // the uuid's first-8-hex (bare name via roles.json), so the item stays open.
 func TestConsensusAckDedupesSpellings(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateHome(t, home)
 	if err := os.MkdirAll(home+"/.8", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestConsensusAckDedupesSpellings(t *testing.T) {
 // old disagree kept voting forever. The replace matches by sameMind, so the
 // lift FLIPS the standing entry in place.
 func TestConsensusAckPaneSpellingFlipsNotPhantoms(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "cut", Kind: "task", Status: "blocked", FlippedBy: "consensus:disagree", Need: 5,
 		Acks: []ack{{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree", TS: "t0"}}}})
 	c := &collector{}
@@ -137,7 +137,7 @@ func TestConsensusAckPaneSpellingFlipsNotPhantoms(t *testing.T) {
 // entry (one left standing would outvote the flip in a raw count), and the
 // tally counts distinct minds, so the item self-closes on real voters only.
 func TestConsensusAckFlipsAllSameMindEntries(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	writeWork([]workItem{{ID: 1, Text: "cut", Kind: "task", Status: "blocked", FlippedBy: "consensus:disagree", Need: 2,
 		Acks: []ack{
 			{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree", TS: "t0"},
@@ -164,7 +164,7 @@ func TestConsensusAckFlipsAllSameMindEntries(t *testing.T) {
 // entries, four minds. Raw counting said agrees=4 disagrees=2; the honest
 // distinct-mind count is 3 agree / 1 disagree.
 func TestTallyVotesGate9812Verbatim(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	agrees, disagrees := tallyVotes([]ack{
 		{By: "%12 (7261eb6b-b097-46bb-93d0-71cc54d95684)", Verdict: "agree"},
 		{By: "%9 (1255da01-cc19-411a-8c19-f5aaf62b02d8)", Verdict: "disagree"},

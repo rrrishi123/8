@@ -183,7 +183,7 @@ func TestLimitsRowsAcrossRosterAndReports(t *testing.T) {
 // beat without limits (the budget-carrying sibling beater) does NOT refresh it.
 func TestLimitsBeatToWatchersAndBudget(t *testing.T) {
 	isolateLimits(t)
-	t.Setenv("HOME", t.TempDir())
+	isolateHome(t, t.TempDir())
 	c := newCollector(nil)
 	post := func(body string) {
 		req := httptest.NewRequest(http.MethodPost, "/peers", strings.NewReader(body))
