@@ -565,6 +565,10 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--
 .pc-text { width: 100%; resize: vertical; background: transparent; color: inherit; border: 1px solid var(--line, #333); border-radius: 4px; padding: 5px; font: inherit; }
 .pc-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pc-send { cursor: pointer; }
+.pc-image { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; font-size: 12px; }
+.pc-attach { cursor: pointer; font: inherit; font-size: 12px; }
+.pc-img-meta { display: inline-flex; gap: 6px; align-items: center; opacity: .85; }
+.pc-thumb { height: 28px; max-width: 64px; object-fit: contain; border: 1px solid var(--line, #333); border-radius: 3px; }
 .pc-res.ok { color: #8c8; }
 .pc-res.err { color: #c88; }
 
