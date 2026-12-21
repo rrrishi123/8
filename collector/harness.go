@@ -16,12 +16,19 @@ import (
 // MEASURED comms (a tmux pane_current_command is the 15-char comm of the pane's
 // top process on macOS), one row per harness the ring has seen running:
 //
-//	claude-code  claude / claude.exe / node        (Claude Code)
+//	claude-code  claude / claude.exe / node        (Claude Code; node = legacy npm
+//	                                                install — see harnessAmbiguous)
 //	codex        codex                             (OpenAI Codex CLI)
-//	grok         grok / cursor-agent               (the Grok TUI; both comms show
-//	                                                "Grok … · always-approve",
-//	                                                measured 2026-12-21, #11073)
+//	grok         grok                              (the Grok TUI, "Grok … · always-approve")
+//	cursor       cursor-agent                      (Cursor's agent TUI; paints the same
+//	                                                "Grok …" screen as grok (#11073) but
+//	                                                is its OWN harness on the cockpit
+//	                                                (#11364) — distinct label, same
+//	                                                mute card until a spec is measured)
 //	antigravity  antigravity                       (Gemini-style TUI, "Gemini 4 …")
+//	gemini       gemini / gemini.js under node     (Google Gemini CLI — a node script,
+//	                                                so its COMM is node; resolved by
+//	                                                measuredComm from the script name)
 //
 // A row makes the pane a MIND: present on /panes and /identity, counted by the
 // allocator, reachable by /panes/send. It does NOT by itself make the pane's
@@ -35,12 +42,54 @@ func harnessKind(cmd string) string {
 		return "codex"
 	case "claude", "claude.exe", "claude-code", "node":
 		return "claude-code"
-	case "grok", "grok.exe", "cursor-agent", "cursor-agent.exe":
+	case "grok", "grok.exe":
 		return "grok"
+	case "cursor-agent", "cursor-agent.exe":
+		return "cursor"
 	case "antigravity", "antigravity.exe":
 		return "antigravity"
+	case "gemini", "gemini.exe":
+		return "gemini"
 	}
 	return ""
+}
+
+// harnessAmbiguous — a comm that names an INTERPRETER, not a harness: node fronts
+// Claude Code (legacy npm installs) and the Gemini CLI alike (#!/usr/bin/env node,
+// measured 2026-12-21 #11368), so the comm alone cannot say which. Such a pane is
+// resolved through its child's measured comm (measuredComm), exactly as a
+// launcher is; unresolved it stays node -> claude-code, the historical reading. PURE.
+func harnessAmbiguous(cmd string) bool {
+	switch strings.ToLower(filepath.Base(cmd)) {
+	case "node", "node.exe":
+		return true
+	}
+	return false
+}
+
+// measuredComm — the comm a child process should be KNOWN by, from one ps line
+// "comm args…". An interpreter is named by its SCRIPT when that script is a
+// harness: "node …/gemini-cli/bundle/gemini.js" -> gemini. Anything else keeps
+// its comm. PURE: the ps line is injected so this is tested without ps.
+func measuredComm(line string) string {
+	f := strings.Fields(strings.TrimSpace(line))
+	if len(f) == 0 {
+		return ""
+	}
+	comm := filepath.Base(f[0])
+	if harnessAmbiguous(comm) {
+		for _, a := range f[1:] {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			b := strings.ToLower(filepath.Base(a))
+			b = strings.TrimSuffix(strings.TrimSuffix(b, ".js"), ".mjs")
+			if b == "gemini" {
+				return "gemini"
+			}
+		}
+	}
+	return comm
 }
 
 // harnessLauncher — a comm that only LAUNCHES a harness, so the harness is the
@@ -56,6 +105,14 @@ func harnessLauncher(cmd string) bool {
 // original launcher name is kept by the caller for honesty (tmuxPaneRec.Launcher).
 // PURE: the child comms are injected so this is tested without ps.
 func resolveLauncherCmd(cmd string, childComms []string) string {
+	if harnessAmbiguous(cmd) { // node: the child's measured comm says gemini, or it stays node
+		for _, c := range childComms {
+			if c == "gemini" {
+				return c
+			}
+		}
+		return cmd
+	}
 	if !harnessLauncher(cmd) {
 		return cmd
 	}
@@ -102,10 +159,10 @@ func launcherChildComms(panePid string) []string {
 	var comms []string
 	if out, err := exec.Command("pgrep", "-P", panePid).Output(); err == nil {
 		if kids := strings.Fields(string(out)); len(kids) > 0 {
-			if ps, err := exec.Command("ps", "-o", "comm=", "-p", strings.Join(kids, ",")).Output(); err == nil {
+			if ps, err := exec.Command("ps", "-o", "comm=,args=", "-p", strings.Join(kids, ",")).Output(); err == nil {
 				for _, ln := range strings.Split(strings.TrimSpace(string(ps)), "\n") {
-					if c := strings.TrimSpace(ln); c != "" {
-						comms = append(comms, filepath.Base(c))
+					if c := measuredComm(ln); c != "" { // comm, or the script a node interpreter runs (gemini)
+						comms = append(comms, c)
 					}
 				}
 			}
