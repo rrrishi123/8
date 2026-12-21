@@ -2248,6 +2248,41 @@ type pendAttr struct {
 	At    time.Time
 }
 
+// pendIntentTTL — how long a declared open-intent waits for its tab. An intent
+// that never opened (the agent stood down, another hand opened first, the host
+// was at the edge) must not label the NEXT tab anyone opens, hours later, with
+// a stale name and a stale why (ledger #11501/#11503: a declared intent sat
+// pending with no expiry and would have claimed a stranger's tab). Ten minutes
+// covers any open that is actually coming.
+const pendIntentTTL = 10 * time.Minute
+
+// prunePend — PURE: the intents still young enough to claim a tab, order kept.
+func prunePend(pend []pendAttr, now time.Time) []pendAttr {
+	out := pend[:0:0]
+	for _, p := range pend {
+		if now.Sub(p.At) <= pendIntentTTL {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// retractPend — PURE: drop every pending intent declared by `agent`; returns
+// the rest and how many were dropped. An agent that stood down retracts its own
+// word instead of leaving it to claim whatever opens next.
+func retractPend(pend []pendAttr, agent string) ([]pendAttr, int) {
+	out := pend[:0:0]
+	n := 0
+	for _, p := range pend {
+		if p.Agent == agent {
+			n++
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, n
+}
+
 // reconcileManifest folds a session's live getTree tabs into the durable manifest.
 // New contexts are BORN (attributed to a pending agent-intent if one was declared,
 // else "human"); contexts of this session no longer present are CLOSED. No polling
@@ -2289,7 +2324,8 @@ func (c *collector) reconcileManifest(session string, tabs []map[string]string) 
 			// (2026-08-07: an agent that declared then opened the cockpit was being
 			// credited "system/up.sh" — a false witness; the class-guess shadowed
 			// the explicit statement. Explicit beats inferred, always.)
-			case c.manifestSeeded && len(c.pendOpen) > 0:
+			case c.manifestSeeded && len(prunePend(c.pendOpen, time.Now())) > 0: // expired intents never claim a tab (pendIntentTTL)
+				c.pendOpen = prunePend(c.pendOpen, time.Now())
 				p := c.pendOpen[len(c.pendOpen)-1]
 				c.pendOpen = c.pendOpen[:len(c.pendOpen)-1]
 				by, why = p.Agent, p.Why
@@ -3287,6 +3323,7 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 			p.Agent = "unknown-agent"
 		}
 		c.tmu.Lock()
+		c.pendOpen = prunePend(c.pendOpen, time.Now()) // stale intents make no room-pressure and claim no tab
 		if len(c.pendOpen) >= maxManifestTabs {
 			c.tmu.Unlock()
 			http.Error(w, "pending intent capacity reached", http.StatusTooManyRequests)
@@ -3295,7 +3332,22 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 		c.pendOpen = append(c.pendOpen, pendAttr{Agent: p.Agent, Why: p.Why, At: time.Now()})
 		c.tmu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "note": "next-born tab -> " + p.Agent})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "note": "next-born tab -> " + p.Agent, "expires_in_s": int(pendIntentTTL.Seconds())})
+		return
+	}
+	if r.Method == http.MethodDelete { // DELETE /manifest?agent=<name>: retract that agent's pending intents (it stood down)
+		agent := strings.TrimSpace(r.URL.Query().Get("agent"))
+		if agent == "" {
+			http.Error(w, "need ?agent=<the name the intent was declared with>", http.StatusBadRequest)
+			return
+		}
+		c.tmu.Lock()
+		var n int
+		c.pendOpen, n = retractPend(prunePend(c.pendOpen, time.Now()), agent)
+		left := len(c.pendOpen)
+		c.tmu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "retracted": n, "pending": left})
 		return
 	}
 	c.tmu.Lock()
