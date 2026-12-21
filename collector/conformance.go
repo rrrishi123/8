@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -287,7 +288,7 @@ func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 		}
 		now := time.Now().UTC()
 		rep := runConformance(h, live, now)
-		rep.Checks = append(rep.Checks, confSkew(buildSHA, freshPeerBuilds(now)))
+		rep.Checks = append(rep.Checks, confSkew(buildSHA, freshPeerBuilds(now), confTagRev))
 		rep.Verdict = confVerdict(rep.Checks)
 		confMu.Lock()
 		confLast = rep
@@ -365,13 +366,129 @@ func freshPeerBuilds(now time.Time) map[string]string {
 	return out
 }
 
-// confSkew — PURE: green when every fresh peer that reports a build runs this
-// hub's build (or no peer reports one); degraded when any differs (known drift,
-// not a hole); unknown when this hub cannot name its own build.
-func confSkew(self string, peerBuilds map[string]string) confResult {
+// ── comparing builds as COMMITS, not labels (repos-0b #11435, higgs #11441) ──
+// The same release can be stamped two ways: `go install …@v0.0.5` reports the
+// TAG, a checkout build reports the 12-hex REVISION (buildinfo.go), `go install
+// …@next` a pseudo-version that embeds the revision. Comparing the strings made
+// a host at v0.0.5's exact commit read as drift. So each build is classified,
+// tags are resolved to a commit through the hub's one git oracle (gitLsRemote,
+// waits.go — the only subprocess the collector already allows), and builds are
+// compared by commit prefix. A non-release build (a composite "-local" stamp, a
+// dirty tree) cannot be any release, so it IS drift; a tag the hub cannot resolve
+// is listed as unresolved and never counted as drift.
+
+type buildID struct {
+	Kind string // "tag" | "rev" | "nonrelease" | "empty"
+	Tag  string
+	Rev  string
+}
+
+var (
+	reRev     = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	reTag     = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	rePseudo  = regexp.MustCompile(`^v\d+\.\d+\.\d+-(?:[0-9A-Za-z.]+\.)?\d{14}-([0-9a-f]{12})$`)
+	confTagMu sync.Mutex
+	confTags  = map[string]confTagEntry{}
+)
+
+type confTagEntry struct {
+	rev string
+	at  time.Time
+}
+
+// classifyBuild — PURE: what kind of build string this is.
+func classifyBuild(b string) buildID {
+	b = strings.TrimSpace(b)
+	switch {
+	case b == "":
+		return buildID{Kind: "empty"}
+	case strings.HasSuffix(b, "-dirty") || strings.Contains(b, "-local") || strings.Contains(b, "+"):
+		return buildID{Kind: "nonrelease"}
+	case reRev.MatchString(b):
+		return buildID{Kind: "rev", Rev: b}
+	case rePseudo.MatchString(b):
+		return buildID{Kind: "rev", Rev: rePseudo.FindStringSubmatch(b)[1]}
+	case reTag.MatchString(b):
+		return buildID{Kind: "tag", Tag: b}
+	}
+	return buildID{Kind: "nonrelease"} // an unknown shape is not a release stamp
+}
+
+// sameRev — PURE: two revisions name the same commit when the shorter is a
+// prefix of the longer (and at least 7 hex long).
+func sameRev(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return len(a) >= 7 && strings.HasPrefix(b, a)
+}
+
+// buildsMatch — PURE over the injected tag resolver: "same" | "differ" |
+// "unresolved". Both sides are already classified as tag or rev.
+func buildsMatch(a, b buildID, resolve func(tag string) string) string {
+	if a.Kind == "tag" && b.Kind == "tag" {
+		if a.Tag == b.Tag {
+			return "same"
+		}
+		return "differ"
+	}
+	rev := func(x buildID) string {
+		if x.Kind == "rev" {
+			return x.Rev
+		}
+		return resolve(x.Tag)
+	}
+	ra, rb := rev(a), rev(b)
+	if ra == "" || rb == "" {
+		return "unresolved"
+	}
+	if sameRev(ra, rb) {
+		return "same"
+	}
+	return "differ"
+}
+
+// confTagRev resolves a release tag of the 8 repo to its commit, cached ten
+// minutes (a tag does not move; the cache only bounds the subprocess). "" when
+// the oracle cannot answer — the caller reads that as unresolved, never drift.
+func confTagRev(tag string) string {
+	confTagMu.Lock()
+	if e, ok := confTags[tag]; ok && time.Since(e.at) < 10*time.Minute {
+		confTagMu.Unlock()
+		return e.rev
+	}
+	confTagMu.Unlock()
+	rev := ""
+	for _, ref := range []string{"refs/tags/" + tag + "^{}", "refs/tags/" + tag} {
+		out, err := gitLsRemote("8", ref)
+		if err == nil && out != "" {
+			if f := strings.Fields(out); len(f) > 0 && reRev.MatchString(f[0]) {
+				rev = f[0]
+				break
+			}
+		}
+	}
+	confTagMu.Lock()
+	confTags[tag] = confTagEntry{rev: rev, at: time.Now()}
+	confTagMu.Unlock()
+	return rev
+}
+
+// confSkew — PURE over the resolver: green when every fresh peer that reports a
+// release build runs this hub's commit; degraded when any runs another commit or
+// a non-release build, or when this hub itself runs a non-release build; unknown
+// when this hub cannot name its own build. Peers with no build and peers whose
+// tag cannot be resolved are named in the evidence, never counted as drift.
+func confSkew(self string, peerBuilds map[string]string, resolve func(tag string) string) confResult {
 	res := confResult{Name: "fleet-version-skew", Arm: "host"}
-	if strings.TrimSpace(self) == "" {
+	me := classifyBuild(self)
+	switch me.Kind {
+	case "empty":
 		res.State, res.Reason = "unknown", "this hub cannot name its own build"
+		return res
+	case "nonrelease":
+		res.State, res.Reason = "degraded", "this hub runs a non-release build ("+confShort(self)+")"
+		res.Evidence = "self=" + confShort(self)
 		return res
 	}
 	hosts := make([]string, 0, len(peerBuilds))
@@ -379,24 +496,36 @@ func confSkew(self string, peerBuilds map[string]string) confResult {
 		hosts = append(hosts, h)
 	}
 	sort.Strings(hosts)
-	var differ, silent []string
+	var differ, silent, unresolved []string
 	for _, h := range hosts {
-		switch b := peerBuilds[h]; {
-		case b == "":
+		b := peerBuilds[h]
+		pid := classifyBuild(b)
+		switch pid.Kind {
+		case "empty":
 			silent = append(silent, h)
-		case b != self:
-			differ = append(differ, h+"="+confShort(b))
+		case "nonrelease":
+			differ = append(differ, h+"="+confShort(b)+"(non-release)")
+		default:
+			switch buildsMatch(me, pid, resolve) {
+			case "differ":
+				differ = append(differ, h+"="+confShort(b))
+			case "unresolved":
+				unresolved = append(unresolved, h+"="+confShort(b))
+			}
 		}
 	}
 	res.Evidence = fmt.Sprintf("self=%s fresh_peers=%d", confShort(self), len(hosts))
 	if len(silent) > 0 {
 		res.Evidence += " no_build=" + strings.Join(silent, ",")
 	}
+	if len(unresolved) > 0 {
+		res.Evidence += " unresolved=" + strings.Join(unresolved, ",")
+	}
 	if len(differ) > 0 {
-		res.State, res.Reason = "degraded", "fleet runs mixed builds: "+strings.Join(differ, " ")+" (self "+confShort(self)+")"
+		res.State, res.Reason = "degraded", "fleet runs mixed commits: "+strings.Join(differ, " ")+" (self "+confShort(self)+")"
 		return res
 	}
-	res.State, res.Reason = "green", "every fresh peer that reports a build runs this hub's build"
+	res.State, res.Reason = "green", "every fresh peer that reports a release build runs this hub's commit"
 	return res
 }
 
