@@ -1800,6 +1800,7 @@ var (
 func ledgerCorruptReset() {
 	lcMu.Lock()
 	lcPath, lcSize, lcMod, lcCorrupt, lcWhy, lcParses = "", 0, time.Time{}, false, "", 0
+	lcRefreshing = false
 	lcMu.Unlock()
 }
 
@@ -1809,3 +1810,36 @@ func ledgerCorruptParses() int {
 	defer lcMu.Unlock()
 	return lcParses
 }
+
+// ledgerCorruptCached — the verdict WITHOUT EVER PARSING on the caller's path
+// (pmf #11107 on PR #96): the probe that decides life and death must not wait
+// on a 7MB unmarshal, not even once per ledger write. Returns the memoised
+// verdict and stale=true when the file on disk differs from what the memo
+// saw; a stale read kicks ONE background refresh (ledgerCorruptState), so the
+// next call is current. Absent/empty file: clean, not stale.
+func ledgerCorruptCached() (corrupt bool, why string, stale bool) {
+	p := workFile()
+	fi, err := os.Stat(p)
+	if err != nil || fi.Size() == 0 {
+		return false, "", false
+	}
+	lcMu.Lock()
+	corrupt, why = lcCorrupt, lcWhy
+	stale = !(lcPath == p && lcSize == fi.Size() && lcMod.Equal(fi.ModTime()))
+	kick := stale && !lcRefreshing
+	if kick {
+		lcRefreshing = true
+	}
+	lcMu.Unlock()
+	if kick {
+		go func() {
+			ledgerCorruptState()
+			lcMu.Lock()
+			lcRefreshing = false
+			lcMu.Unlock()
+		}()
+	}
+	return corrupt, why, stale
+}
+
+var lcRefreshing bool // one background parse at a time (under lcMu)

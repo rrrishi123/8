@@ -155,3 +155,50 @@ func TestServeReadyBadPathIsAnError(t *testing.T) {
 		t.Fatalf("expected an error for an unusable socket path")
 	}
 }
+
+// The probe path NEVER parses (pmf #11107): after a ledger write, /ready
+// reports the memo as stale and a background refresh brings it current; the
+// synchronous call itself does not parse.
+func TestHandleReadyNeverParsesOnTheProbePath(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	if err := os.MkdirAll(eightHome(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ledgerCorruptReset()
+	if err := os.WriteFile(workFile(), []byte(`[{"id":1,`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &collector{}
+	rec := httptest.NewRecorder()
+	c.handleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	var m map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["ledger_stale"] != true {
+		t.Fatalf("first read after a write must be stale: %v", m)
+	}
+	// the background refresh lands; the next read is current and reports the corruption
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && ledgerCorruptParses() < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ledgerCorruptParses() != 1 {
+		t.Fatalf("background refresh did not parse exactly once: %d", ledgerCorruptParses())
+	}
+	rec = httptest.NewRecorder()
+	c.handleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["ledger_stale"] != false || m["ledger_corrupt"] == nil {
+		t.Fatalf("second read must be current and corrupt: %v", m)
+	}
+	// repeated reads of an unchanged file never parse again
+	for i := 0; i < 20; i++ {
+		c.handleReady(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ready", nil))
+	}
+	if ledgerCorruptParses() != 1 {
+		t.Fatalf("unchanged file re-parsed from the probe path: %d", ledgerCorruptParses())
+	}
+}

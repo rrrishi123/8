@@ -50,10 +50,12 @@ func readySockPath() string {
 }
 
 // handleReady — O(1): nothing here touches tmux, the brokers or the network,
-// and the ledger verdict is memoised on the file's (size, mtime).
+// and the ledger verdict is the MEMO (ledgerCorruptCached): this path never
+// parses, not even once per ledger write — a stale memo is reported as such
+// and refreshed in the background (pmf #11107).
 func (c *collector) handleReady(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	lc, why := ledgerCorruptState()
+	lc, why, stale := ledgerCorruptCached()
 	var corrupt any
 	if lc {
 		corrupt = why
@@ -63,6 +65,7 @@ func (c *collector) handleReady(w http.ResponseWriter, r *http.Request) {
 		"build":          buildSHA,
 		"uptime_s":       int(time.Since(readyStart).Seconds()),
 		"ledger_corrupt": corrupt,
+		"ledger_stale":   stale,
 		"goroutines":     runtime.NumGoroutine(),
 	})
 }
@@ -95,6 +98,7 @@ func unixClient(sock string, timeout time.Duration) *http.Client {
 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 				return net.DialTimeout("unix", sock, timeout)
 			},
+			DisableKeepAlives: true, // one probe = one connection; a fresh transport per tick must not pool (pmf #11107)
 		},
 	}
 }
