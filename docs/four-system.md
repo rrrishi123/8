@@ -1,6 +1,6 @@
 # The Four-System, stated
 
-*The [fable](../FABLE.md) tells the story. This is the idea it dramatizes,
+*The [fable](lore/FABLE.md) tells the story. This is the idea it dramatizes,
 stated as rules — so a stranger can stand up their own from the release alone,
 and so every claim here is killable by a counterexample rather than admired.*
 
