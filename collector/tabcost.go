@@ -68,7 +68,26 @@ type costProbe interface {
 
 // chromeProbe captures per-tab cost over CDP: list page targets, then per target
 // attach → Performance.enable → getMetrics → detach. JS heap + DOM counts only.
-type chromeProbe struct{ brokerID string }
+type chromeProbe struct {
+	brokerID string
+	// only — when set, the pass probes ONE target: the one whose targetId equals
+	// it or whose url contains it (ledger #11504). The full walk is deadline-capped
+	// (8s, ~2.5s per target on a loaded seat), so it reaches the first few tabs and
+	// never a page that asks for its OWN row — the frugal cockpit's SELF signal
+	// (guard.ts) keyed on its own /tabcost row read UNKNOWN for that reason. A
+	// single named target is one attach, one getMetrics, one detach.
+	only string
+}
+
+// tabcostWants — PURE: does a target match the selector? An empty selector
+// matches every page (today's full walk); otherwise the targetId must equal it
+// or the url must contain it.
+func tabcostWants(only, targetID, url string) bool {
+	if only == "" {
+		return true
+	}
+	return targetID == only || (url != "" && strings.Contains(url, only))
+}
 
 func (chromeProbe) engine() string { return "chromium" }
 
@@ -103,6 +122,9 @@ func (p chromeProbe) capture(c *collector) ([]TabCost, error) {
 	probed := 0
 	for _, t := range tg.Result.TargetInfos {
 		if t.Type != "page" {
+			continue
+		}
+		if !tabcostWants(p.only, t.TargetID, t.URL) { // a named target: skip the rest, spend the deadline on it alone
 			continue
 		}
 		if probed >= maxTargets || time.Now().After(deadline) {
@@ -166,7 +188,13 @@ func (c *collector) handleTabCost(w http.ResponseWriter, r *http.Request) {
 	var probe costProbe
 	for _, id := range []string{"chrome"} {
 		if c.find(id) != nil {
-			probe = chromeProbe{brokerID: id}
+			// ?ctx=<targetId> or ?url=<substring>: probe ONE target (the asker's own
+			// row, typically) instead of the deadline-capped walk of the whole seat.
+			only := strings.TrimSpace(r.URL.Query().Get("ctx"))
+			if only == "" {
+				only = strings.TrimSpace(r.URL.Query().Get("url"))
+			}
+			probe = chromeProbe{brokerID: id, only: only}
 			break
 		}
 	}
@@ -189,7 +217,7 @@ func (c *collector) handleTabCost(w http.ResponseWriter, r *http.Request) {
 		"count":    len(tabs),
 		"heaviest": heaviest,
 		"tabs":     tabs,
-		"note":     "state-managed per-tab cost (#4421): engine is a behaviour that fills the canonical state. chromium = js_heap+dom (derived; CDP exposes no per-tab RSS). firefox RSS = /procinfo. A new engine is a new costProbe, not a branch.",
+		"note":     "state-managed per-tab cost (#4421): engine is a behaviour that fills the canonical state. chromium = js_heap+dom (derived; CDP exposes no per-tab RSS). firefox RSS = /procinfo. A new engine is a new costProbe, not a branch. The walk is deadline-capped (8s); ?ctx=<targetId> or ?url=<substring> probes one target only.",
 	})
 }
 
