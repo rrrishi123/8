@@ -78,8 +78,8 @@ func TestMeasuredComm(t *testing.T) {
 		"node --max-old-space-size=4096 /x/gemini.mjs":      "gemini",
 		"node /x/node_modules/vite/bin/vite.js":             "node", // a dev server is not a harness
 		"node":                                              "node",
-		"/Users/x/.local/bin/cursor-agent --always-approve": "cursor-agent",
-		"/Users/x/.local/bin/grok --leader-socket /tmp/s":   "grok",
+		"/opt/agents/bin/cursor-agent --always-approve": "cursor-agent",
+		"/opt/agents/bin/grok --leader-socket /tmp/s":   "grok",
 		"zsh": "zsh",
 		"   ": "",
 	}
