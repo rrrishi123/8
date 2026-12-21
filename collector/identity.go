@@ -236,11 +236,10 @@ func paneJsonlByContent(tb, pane, projDir string) string {
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].mod.After(fs[j].mod) })
 	for _, f := range fs {
-		data, _ := os.ReadFile(f.path)
-		if len(data) > 1<<20 { // only the last 1MB — the pane shows RECENT output
-			data = data[len(data)-(1<<20):]
-		}
-		dn := normAlnum(string(data))
+		// lever (f), pane_roots.go: the normalised LAST 1MB — read with ReadAt
+		// and memoised on (size, mtime), never the whole file into memory. An
+		// unchanged transcript costs one stat; the pane shows RECENT output.
+		dn := tailNorm(f.path)
 		for _, fp := range fps {
 			if strings.Contains(dn, fp) {
 				return f.path
@@ -271,13 +270,26 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if out, err := tmuxOut(tb, "display-message", "-p", "-t", pane, "#{pane_pid}"); err == nil {
 		pidOf = strings.TrimSpace(string(out))
 	}
+	// lever (f), pane_roots.go: a pane that resolved within the last minute
+	// resolves to the same file while its pid is unchanged and the file still
+	// exists — no ps, no glob, no directory walk on the 15s epoch tick.
+	if p, mt, ok := paneTranscriptCached(pane, pidOf); ok {
+		return p, mt
+	}
+	// The root is the PANE's account (its process's CLAUDE_CONFIG_DIR), not the
+	// hub process's: one binary witnessing N tmux servers holds N accounts, and
+	// before this the Ultra-account panes were looked up under the default root
+	// every tick — a guaranteed miss and a full-directory walk (#11046/#11047).
+	// With no CLAUDE_CONFIG_DIR in the pane's env this is #93's own root.
+	root := paneConfigDir(pidOf)
 	if pidOf != "" {
 		if uuid := paneUUIDs()[pidOf]; uuid != "" {
-			if p := jsonlForUUID(uuid); p != "" {
+			if p := newestPath(jsonlCandidatesForUUIDUnder(root, uuid)); p != "" {
 				mt := time.Time{}
 				if fi, err := os.Stat(p); err == nil {
 					mt = fi.ModTime()
 				}
+				paneTranscriptRemember(pane, pidOf, p)
 				return p, mt
 			}
 		}
@@ -286,13 +298,15 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 	if err != nil {
 		return "", time.Time{}
 	}
-	// Own root ONLY (sibling-1 #10920): transcripts are matched by uuid or by
-	// content, and a ring twin shares both with its account-A copy (resumed
-	// from a snapshot of the same file), so a cross-root fallback here would
-	// return the WRONG TWIN's transcript. pid-keyed lookups (sessionIDFor) may
-	// fall back; uuid/content-keyed ones never do.
-	projDir := claudePath("projects") + "/" + projectDirFor(strings.TrimSpace(string(cwdb)))
-	return paneJsonl(tb, pane, projDir)
+	// The pane's root ONLY (sibling-1 #10920): transcripts are matched by uuid
+	// or by content, and a ring twin shares both with its account-A copy
+	// (resumed from a snapshot of the same file), so a cross-root fallback here
+	// would return the WRONG TWIN's transcript. pid-keyed lookups (sessionIDFor)
+	// may fall back; uuid/content-keyed ones never do.
+	projDir := filepath.Join(root, "projects", projectDirFor(strings.TrimSpace(string(cwdb))))
+	p, mt := paneJsonl(tb, pane, projDir)
+	paneTranscriptRemember(pane, pidOf, p)
+	return p, mt
 }
 
 // paneJsonl maps a tmux PANE to ITS OWN Claude transcript — the fix for the
@@ -403,12 +417,19 @@ func jsonlForUUID(uuid string) string {
 // genuinely ambiguous (two real files); len==0 for a live pane = no durable
 // transcript (the child-session / saving-off symptom the identity binding flags).
 func jsonlCandidatesForUUID(uuid string) []string {
+	// uuid-keyed: the hub's OWN root only, never the default root — the same
+	// uuid under another account is the other twin (sibling-1 #10920).
+	return jsonlCandidatesForUUIDUnder(claudeConfigDir(), uuid)
+}
+
+// jsonlCandidatesForUUIDUnder — the same lookup under ONE explicit config
+// root: the PANE's account when the caller knows it (lever (f), pane_roots.go),
+// so a pane under ~/.claude-work is never searched under ~/.claude.
+func jsonlCandidatesForUUIDUnder(root, uuid string) []string {
 	if uuid == "" {
 		return nil
 	}
-	// uuid-keyed: the hub's OWN root only, never the default root — the same
-	// uuid under another account is the other twin (sibling-1 #10920).
-	hits, _ := filepath.Glob(filepath.Join(claudePath("projects"), "*", uuid+".jsonl"))
+	hits, _ := filepath.Glob(filepath.Join(root, "projects", "*", uuid+".jsonl"))
 	if len(hits) == 0 {
 		hits, _ = filepath.Glob(filepath.Join(codexHome(), "sessions", "*", "*", "*", "rollout-*-"+uuid+".jsonl"))
 	}
@@ -731,7 +752,7 @@ func parsePaneUUIDs(ps string, sessionFor func(pid string) string) (map[string]s
 // sessionIDFor — <config dir>/sessions/<pid>.json {pid, sessionId, tmux, ...} is
 // written by Claude Code for each live interactive process. Blank if absent.
 func sessionIDFor(pid string) string {
-	for _, dir := range claudePaths("sessions") { // own account's root first, default root as fallback
+	for _, dir := range sessionDirsFor(pid) { // the pid's own account root when already known, then own-then-default (#93)
 		b, err := os.ReadFile(filepath.Join(dir, pid+".json"))
 		if err != nil {
 			continue
