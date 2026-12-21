@@ -11,6 +11,8 @@
 #   3  a forced push that REMOVES the token                            -> passes
 #   4  a clean new branch and a clean update                           -> pass
 #   5  a root commit pushed as a new branch, with the token            -> refused
+#   6  commit MESSAGE trailers (#16): emoji-prefixed generated-with and
+#      co-authored-by lines -> refused; an innocuous line -> passes
 set -u
 TOKEN="/Use""rs/x"   # == the home-path deny pattern at run time; split so the source does not match
 HOOK_SRC="$(cd "$(dirname "$0")/.." && pwd)/.githooks/pre-push"
@@ -55,4 +57,18 @@ git init -q --bare "$T/e.git"; git init -q -b next "$T/e"; mkdir -p "$T/e/.githo
 git -C "$T/e" config core.hooksPath .githooks; git -C "$T/e" remote add origin "$T/e.git"
 echo "home=$TOKEN" > "$T/e/f.txt"; $G -C "$T/e" add -A; $G -C "$T/e" commit -qm root
 check "5 root commit with the token" "$(push e)" 1
+# 6: commit MESSAGE trailers (#16, higgs #11240): the lines are ASSEMBLED at run
+# time so this file never carries one; the emoji-prefixed line is the canonical
+# Claude Code footer that the anchored pattern used to miss.
+EMOJI=$(printf '\xf0\x9f\xa4\x96'); GW="Generated with [Cl""aude Code](https://cl""aude.com/claude-code)"
+CA="Co-Authored-By: Cl""aude <noreply@example.invalid>"
+mk f; git -C "$T/f" switch -qc feat; echo clean > "$T/f/f.txt"; $G -C "$T/f" add -A
+$G -C "$T/f" commit -qm "$(printf 'tidy\n\n%s %s' "$EMOJI" "$GW")"
+check "6a message: emoji-prefixed generated-with line" "$(push f)" 1
+mk g; git -C "$T/g" switch -qc feat; echo clean > "$T/g/f.txt"; $G -C "$T/g" add -A
+$G -C "$T/g" commit -qm "$(printf 'tidy\n\n%s' "$CA")"
+check "6b message: co-authored-by trailer" "$(push g)" 1
+mk h; git -C "$T/h" switch -qc feat; echo clean > "$T/h/f.txt"; $G -C "$T/h" add -A
+$G -C "$T/h" commit -qm "tidy: generated with care by the team"
+check "6c message: innocuous generated-with, no model named" "$(push h)" 0
 [ "$fail" = 0 ] && echo "ALL OK" || { echo "FAILURES"; exit 1; }
