@@ -245,7 +245,7 @@ func TestOffBoxLabel(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := offBoxLabel(c.actor, c.addr, c.token); got != c.want {
-			t.Errorf("offBoxLabel(%q,%q,token=%q) = %v, want %v", c.actor, c.addr, c.token != "", got, c.want)
+			t.Errorf("offBoxLabel(%q,%q,token set=%v) = %v, want %v", c.actor, c.addr, c.token != "", got, c.want)
 		}
 	}
 }
