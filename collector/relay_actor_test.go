@@ -158,3 +158,75 @@ func TestRelayLabel_IsForeignToHubActor(t *testing.T) {
 		t.Fatal("sanity: the raw peer-local names are minds here — forwarding them verbatim was the hole")
 	}
 }
+
+// higgs #11121: writes are classified by METHOD, and the peer runs a relayed
+// write for /panes/send only until every write handler judges the relay label.
+func TestRelayIsWrite_ByMethod(t *testing.T) {
+	for m, want := range map[string]bool{"post": true, "POST": true, "put": true, "delete": true, "patch": true, "get": false, "GET": false, "head": false, "options": false, "": false} {
+		if got := relayIsWrite(m); got != want {
+			t.Errorf("relayIsWrite(%q) = %v, want %v", m, got, want)
+		}
+	}
+}
+
+func TestRelayPeerAllowsPath(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{"get", "/health", true}, {"get", "/work", true}, {"get", "/panes", true},
+		{"post", "/panes/send", true}, {"post", "panes/send?x=1", true},
+		{"post", "/work", false}, // the ledger is a keyboard (summon) and does not judge the label yet
+		{"post", "/act", false}, {"post", "/run", false}, {"post", "/relay?peer=x", false},
+		{"post", "/panes/sendx", false}, {"delete", "/panes/send", true},
+	}
+	for _, c := range cases {
+		if got := relayPeerAllowsPath(c.method, c.path); got != c.want {
+			t.Errorf("relayPeerAllowsPath(%q,%q) = %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+}
+
+// Peer side, end to end: a pulled POST /work never reaches this collector.
+func TestRelayExecute_RefusesRelayedWritesOutsidePanesSend(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	res := relayExecute(srv.URL, srv.Client(), relayCmd{ID: "w", Method: "post", Path: "/work", Body: json.RawMessage(`{"text":"x","status":"doing"}`), Hub: "hubA"})
+	if res.OK || !strings.Contains(res.Error, "rail:relay-path") || hits != 0 {
+		t.Fatalf("a relayed POST /work must be refused before any request: res=%+v hits=%d", res, hits)
+	}
+	ok := relayExecute(srv.URL, srv.Client(), relayCmd{ID: "r", Method: "get", Path: "/work", Hub: "hubA"})
+	if !ok.OK || hits != 1 {
+		t.Fatalf("a relayed GET still reads: res=%+v hits=%d", ok, hits)
+	}
+}
+
+// Hub side: the caller of the relay door is judged by this hub's R2 before
+// anything is queued — an undeclared caller only from loopback, a relay label never.
+func TestHubCallerForeign_Caller(t *testing.T) {
+	isolateMindTest(t, `#!/bin/sh
+case $1 in
+  list-panes) echo '%7|test:1.1|claude|test';;
+esac
+`)
+	c := &collector{}
+	if c.hubCallerForeign("", "127.0.0.1:50000") {
+		t.Fatal("the operator on loopback is not foreign")
+	}
+	if c.hubCallerForeign("%7", "10.0.0.5:50000") {
+		t.Fatal("a live pane of this hub is a mind here, wherever it calls from")
+	}
+	if !c.hubCallerForeign("", "10.0.0.5:50000") {
+		t.Fatal("an undeclared caller off loopback is foreign")
+	}
+	if !c.hubCallerForeign("relay/hubB", "127.0.0.1:50000") {
+		t.Fatal("a relay label is a mind of no hub: a hop never chains through this door")
+	}
+	if !c.hubCallerForeign("rail-probe-not-a-mind", "127.0.0.1:50000") {
+		t.Fatal("a name that is no mind here is foreign")
+	}
+}

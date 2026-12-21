@@ -83,6 +83,62 @@ func relayDriveVerdict(extra json.RawMessage) (bool, string) {
 	return viaAllowed("act", peerDriveMode(extra))
 }
 
+// relayIsWrite — is a relayed command a WRITE? By METHOD, never by a path
+// allowlist (higgs #11121 (b)): POST /work is a keyboard too (summon). PURE.
+func relayIsWrite(method string) bool {
+	m := strings.ToUpper(strings.TrimSpace(method))
+	return m != "" && m != "GET" && m != "HEAD" && m != "OPTIONS"
+}
+
+// relayPeerAllowsPath — PEER side: which pulled commands may run here. Reads:
+// any path. Writes: /panes/send only, because it is the one write handler that
+// judges the relay label (relayCallerAllowed); every other write handler still
+// trusts an undeclared loopback caller. PURE.
+func relayPeerAllowsPath(method, path string) bool {
+	if !relayIsWrite(method) {
+		return true
+	}
+	p := strings.TrimPrefix(strings.TrimSpace(path), "/")
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	return p == "panes/send"
+}
+
+// hubCallerForeign — R2 for a caller of a door that reaches a peer's keyboard
+// (handleRelay), the same verdict handlePanesSend reaches for its local targets:
+// an undeclared caller is admitted only from loopback; a declared actor must be
+// a mind of THIS hub (a live pane, a live or declared uuid, or a name that folds
+// to one). A relay label is never a mind here (hubActor), so a hop cannot chain.
+func (c *collector) hubCallerForeign(actor, remoteAddr string) bool {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return !isLoopbackAddr(remoteAddr)
+	}
+	livePanes := map[string]bool{}
+	for _, p := range tmuxPanes() {
+		livePanes[p.ID] = true
+	}
+	liveUUIDs := map[string]bool{}
+	for _, u := range paneUUIDMap() {
+		if u != "" {
+			liveUUIDs[u] = true
+		}
+	}
+	declMu.Lock()
+	declaredHere := make(map[string]bool, len(declared))
+	for u := range declared {
+		declaredHere[u] = true
+	}
+	declMu.Unlock()
+	return !hubActor(actor, livePanes, liveUUIDs, declaredHere, func(label string) string {
+		if u := declaredUUID(label); u != "" {
+			return u
+		}
+		return roleUUID(label)
+	})
+}
+
 // relayDriveAllowed — the roster lookup around relayDriveVerdict.
 func relayDriveAllowed(host string) (bool, string) {
 	peerMu.Lock()

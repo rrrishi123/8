@@ -110,9 +110,21 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no such peer in the roster", "peer": host})
 			return
 		}
-		// An INPUT command (typing, acting) crosses only to a peer that ADVERTISED
-		// drive=drive — the same fail-closed rule as /via (relay_actor.go).
-		if relayInputPath(cmd.Path) {
+		// R2 for the CALLER (higgs #11121): this door queues commands that a peer
+		// will run on its own loopback as "relay/<hub>" — so whoever stands here
+		// must first be admitted HERE: a declared actor that is a mind of this hub,
+		// or an undeclared caller on loopback (the operator; pages are the origin
+		// rail's). Every method but GET.
+		by := actorOf(r, "")
+		if relayIsWrite(cmd.Method) {
+			if c.hubCallerForeign(by, r.RemoteAddr) {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:foreign-actor", "peer": host, "path": cmd.Path})
+				return
+			}
+			// A WRITE (any non-GET) crosses only to a peer that ADVERTISED drive=drive —
+			// the same fail-closed rule as /via (relay_actor.go). Classified by METHOD,
+			// not by a path allowlist: POST /work is a keyboard too (summon).
 			if ok, why := relayDriveAllowed(host); !ok {
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:peer-drive", "why": why, "peer": host, "path": cmd.Path})
@@ -120,7 +132,7 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cmd.ID = newRelayID()
-		cmd.By = actorOf(r, "")
+		cmd.By = by
 		cmd.Hub = selfHostName()
 		cmd.At = time.Now().UTC().Format(time.RFC3339)
 		relayEnqueue(host, cmd)
@@ -141,6 +153,16 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 // the hub never reaches in.
 func relayExecute(selfBase string, client *http.Client, cmd relayCmd) relayResult {
 	res := relayResult{ID: cmd.ID, At: time.Now().UTC().Format(time.RFC3339)}
+	// PEER-SIDE DOOR (higgs #11121 (c)): a pulled WRITE runs on this loopback as
+	// "relay/<hub>", and only /panes/send knows how to judge that label
+	// (relayCallerAllowed). Every other write handler still trusts an undeclared
+	// loopback caller, so a relayed POST /work would summon through the ledger
+	// unrailed. Until those handlers rail the label, a relayed non-GET reaches
+	// /panes/send and nothing else — refused here, visibly, before any request.
+	if !relayPeerAllowsPath(cmd.Method, cmd.Path) {
+		res.Error = "rail:relay-path: a relayed " + strings.ToUpper(cmd.Method) + " may reach /panes/send only (write handlers do not judge the relay label yet)"
+		return res
+	}
 	url := selfBase + cmd.Path
 	var req *http.Request
 	var err error
