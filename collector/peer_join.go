@@ -154,7 +154,11 @@ func (c *collector) peerHeartbeat(host string) (peer, error) {
 	if err != nil {
 		return peer{}, err
 	}
-	return peer{Host: host, Actor: "peer-join/" + host, HostRes: hr, Manifest: manifest, Extra: extra}, nil
+	panes, err := json.Marshal(c.localFleetPanes()) // fleet_panes.go (#11371 (6)): this host's panes, bounded, so they appear on the hub's canvas
+	if err != nil {
+		return peer{}, err
+	}
+	return peer{Host: host, Actor: "peer-join/" + host, HostRes: hr, Manifest: manifest, Extra: extra, Panes: panes}, nil
 }
 
 func sendPeerHeartbeat(ctx context.Context, client *http.Client, cfg peerJoinConfig, p peer) ([]relayCmd, error) {
