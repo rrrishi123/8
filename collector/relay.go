@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,7 +27,8 @@ type relayCmd struct {
 	Method string          `json:"method"`         // "get" | "post" — how the peer runs it locally
 	Path   string          `json:"path"`           // the peer-local collector path, e.g. "/health", "/panes/send"
 	Body   json.RawMessage `json:"body,omitempty"` // POST body (for method "post")
-	By     string          `json:"by,omitempty"`   // who issued it (witness)
+	By     string          `json:"by,omitempty"`   // who issued it (witness) — FORWARDED to the peer as X-8-Actor (relay_actor.go)
+	Hub    string          `json:"hub,omitempty"`  // the hub that queued it (selfHostName) — the peer sees it as X-8-Relay
 	At     string          `json:"at"`
 }
 
@@ -108,8 +110,30 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no such peer in the roster", "peer": host})
 			return
 		}
+		// R2 for the CALLER (higgs #11121): this door queues commands that a peer
+		// will run on its own loopback as "relay/<hub>" — so whoever stands here
+		// must first be admitted HERE: a declared actor that is a mind of this hub,
+		// or an undeclared caller on loopback (the operator; pages are the origin
+		// rail's). Every method but GET.
+		by := actorOf(r, "")
+		if relayIsAction(cmd.Method, cmd.Path) { // a write by method, or a GET to a path that acts (relayActionPaths)
+			if c.hubCallerForeign(by, r.RemoteAddr) {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:foreign-actor", "peer": host, "path": cmd.Path})
+				return
+			}
+			// A WRITE (any non-GET) crosses only to a peer that ADVERTISED drive=drive —
+			// the same fail-closed rule as /via (relay_actor.go). Classified by METHOD,
+			// not by a path allowlist: POST /work is a keyboard too (summon).
+			if ok, why := relayDriveAllowed(host); !ok {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:peer-drive", "why": why, "peer": host, "path": cmd.Path})
+				return
+			}
+		}
 		cmd.ID = newRelayID()
-		cmd.By = actorOf(r, "")
+		cmd.By = by
+		cmd.Hub = selfHostName()
 		cmd.At = time.Now().UTC().Format(time.RFC3339)
 		relayEnqueue(host, cmd)
 		c.publish(`{"session":"peers","origin":"COLLECTOR","frame":{"method":"relay.queued","params":{"peer":` + jsonStr(host) + `,"id":` + jsonStr(cmd.ID) + `}}}`)
@@ -129,18 +153,47 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 // the hub never reaches in.
 func relayExecute(selfBase string, client *http.Client, cmd relayCmd) relayResult {
 	res := relayResult{ID: cmd.ID, At: time.Now().UTC().Format(time.RFC3339)}
+	// PEER-SIDE DOOR (higgs #11121 (c)): a pulled WRITE runs on this loopback as
+	// "relay/<hub>", and only /panes/send knows how to judge that label
+	// (relayCallerAllowed). Every other write handler still trusts an undeclared
+	// loopback caller, so a relayed POST /work would summon through the ledger
+	// unrailed. Until those handlers rail the label, a relayed non-GET reaches
+	// /panes/send and nothing else — refused here, visibly, before any request.
+	if !relayPeerAllowsPath(cmd.Method, cmd.Path) {
+		res.Error = "rail:relay-path: a relayed " + strings.ToUpper(cmd.Method) + " may reach /panes/send only (write handlers do not judge the relay label yet)"
+		return res
+	}
 	url := selfBase + cmd.Path
-	var resp *http.Response
+	var req *http.Request
 	var err error
 	switch cmd.Method {
 	case "get":
-		resp, err = client.Get(url)
+		req, err = http.NewRequest(http.MethodGet, url, nil)
 	case "post":
-		resp, err = client.Post(url, "application/json", bytes.NewReader(cmd.Body))
+		req, err = http.NewRequest(http.MethodPost, url, bytes.NewReader(cmd.Body))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	default:
 		res.Error = "unknown method: " + cmd.Method
 		return res
 	}
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	// IDENTITY ACROSS THE HOP (relay_actor.go): a relayed command is never an
+	// undeclared loopback caller on this peer. It carries the hub-side actor —
+	// or "relay/<hub>", a label that names no mind — so this peer's own rails
+	// (R2 foreign-actor) judge it exactly as they would a stranger on the LAN.
+	req.Header.Set("X-8-Actor", relayActorHeader(cmd.Hub)) // ALWAYS the relay label, never the hub-side name (higgs #11113)
+	if h := strings.TrimSpace(cmd.Hub); h != "" {
+		req.Header.Set("X-8-Relay", h)
+	}
+	if by := relayByHeader(cmd.By); by != "" {
+		req.Header.Set("X-8-Relay-By", by) // witness only; the peer's rails never read it as an identity
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		res.Error = err.Error()
 		return res

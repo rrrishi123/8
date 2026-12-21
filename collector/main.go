@@ -1615,6 +1615,20 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			}
 			return roleUUID(label)
 		})
+		// OFF-BOX, A NAME IS A LABEL (relay_actor.go offBoxLabel; higgs #11135,
+		// pmf #11144 n=2): a declared X-8-Actor from off loopback is foreign
+		// unless the hub runs with a shared token (auth() then already vouched).
+		if offBoxLabel(actor, r.RemoteAddr, os.Getenv("EIGHT_TOKEN")) {
+			rc.foreign = true
+		}
+		// RELAYED CALLER (relay_actor.go): a command pulled from a hub arrives on
+		// our own loopback as "relay/<hub>", a mind of no hub, so hubActor said
+		// foreign. It is allowed exactly as an undeclared loopback caller would be
+		// — the operator at a REMOTE cockpit — and only if THIS host advertised
+		// drive=drive (EIGHT_PEER_DRIVE). view/off: it stays foreign.
+		if handled, foreign := relayCallerAllowed(actor, isLoopbackAddr(r.RemoteAddr), peerDriveModeEnv()); handled {
+			rc.foreign = foreign
+		}
 	}
 	note := ""
 	if set := loadAllowlist(); len(set) > 0 {
@@ -1635,18 +1649,41 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		out = append(out, railVerdict{Pane: p, Sent: ok})
 	}
 	// relay the remote targets — one queued /panes/send command per peer host.
+	// GATE (relay_actor.go): typing crosses only to a peer that ADVERTISED
+	// drive=drive, the same fail-closed rule as /via; a refused host's targets
+	// come back denied with why, like any other rail — observable, never silent.
+	// The queued command carries this caller's actor and this hub's name, so the
+	// peer's own rails judge it as a stranger, never as an undeclared local caller.
 	queued := map[string]int{}
+	deniedRemote := 0
 	for host, panes := range remote {
+		// R2 for the CALLER first (higgs #11113): a remote target is reached only by
+		// a mind of THIS hub or the operator on loopback — the rails ran on local
+		// targets only, so a stranger could otherwise ride the relay with any name.
+		if rc.foreign {
+			for _, p := range panes {
+				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:foreign-actor"})
+				deniedRemote++
+			}
+			continue
+		}
+		if ok, why := relayDriveAllowed(host); !ok {
+			for _, p := range panes {
+				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:peer-drive: " + why})
+				deniedRemote++
+			}
+			continue
+		}
 		body, _ := json.Marshal(map[string]any{"panes": panes, "text": req.Text, "force": req.Force})
 		relayEnqueue(host, relayCmd{
 			ID: newRelayID(), Method: "post", Path: "/panes/send", Body: body,
-			By: actorOf(r, ""), At: time.Now().UTC().Format(time.RFC3339),
+			By: actorOf(r, ""), Hub: selfHostName(), At: time.Now().UTC().Format(time.RFC3339),
 		})
 		queued[host] = len(panes)
 	}
-	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)))
+	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)+deniedRemote))
 	w.Header().Set("Content-Type", "application/json")
-	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied), "targets": out, "queued": queued}
+	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied) + deniedRemote, "targets": out, "queued": queued}
 	if note != "" {
 		reply["note"] = note
 	}
