@@ -310,9 +310,16 @@ func (c *collector) handleTmuxChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTmuxSend — the tmux seat's CONTROL verb (seen ⇒ controllable, the seat
-// contract's third leg). GET /tmuxsend?pane=%25N&keys=...&enter=1 → send-keys -l
-// (literal). Witnessed: publishes a tmux.send frame to the feed.
+// contract's third leg). POST /tmuxsend?pane=%25N&keys=...&enter=1 → send-keys -l
+// (literal). Witnessed: publishes a tmux.send frame to the feed. POST only
+// (sibling-1 #11127): a keyboard reachable by GET is reachable by an <img>
+// from any page in a local browser, which carries no Origin; nothing in the
+// cockpit or the wire calls this with GET.
 func (c *collector) handleTmuxSend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"POST only — /tmuxsend is a keyboard (rail:method)"}`, http.StatusMethodNotAllowed)
+		return
+	}
 	pane, keys := r.URL.Query().Get("pane"), r.URL.Query().Get("keys")
 	ok := strings.HasPrefix(pane, "%") && len(pane) > 1
 	for _, ch := range pane[1:] {
