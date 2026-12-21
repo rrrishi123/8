@@ -11,6 +11,9 @@
 #   3  a forced push that REMOVES the token                            -> passes
 #   4  a clean new branch and a clean update                           -> pass
 #   5  a root commit pushed as a new branch, with the token            -> refused
+#   6  a commit whose MESSAGE is only the emoji-prefixed "Generated with
+#      Claude Code" line (#16's message guard, higgs #11240)           -> refused
+#   7  a commit whose MESSAGE carries a Co-Authored-By: Claude trailer -> refused
 set -u
 TOKEN="/Use""rs/x"   # == the home-path deny pattern at run time; split so the source does not match
 HOOK_SRC="$(cd "$(dirname "$0")/.." && pwd)/.githooks/pre-push"
@@ -55,4 +58,13 @@ git init -q --bare "$T/e.git"; git init -q -b next "$T/e"; mkdir -p "$T/e/.githo
 git -C "$T/e" config core.hooksPath .githooks; git -C "$T/e" remote add origin "$T/e.git"
 echo "home=$TOKEN" > "$T/e/f.txt"; $G -C "$T/e" add -A; $G -C "$T/e" commit -qm root
 check "5 root commit with the token" "$(push e)" 1
+# 6: the message guard (#16): a clean FILE, but the commit message is only the
+#    canonical attribution line — robot emoji first, no whitespace anchor to match
+mk f; git -C "$T/f" switch -qc feat; echo clean > "$T/f/f.txt"; $G -C "$T/f" add -A
+$G -C "$T/f" commit -qm "$(printf '\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)')"
+check "6 message: emoji-prefixed generated-with line" "$(push f)" 1
+# 7: the message guard (#16): a Co-Authored-By trailer
+mk g; git -C "$T/g" switch -qc feat; echo clean > "$T/g/f.txt"; $G -C "$T/g" add -A
+$G -C "$T/g" commit -qm "$(printf 'fix: thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>')"
+check "7 message: co-authored-by trailer" "$(push g)" 1
 [ "$fail" = 0 ] && echo "ALL OK" || { echo "FAILURES"; exit 1; }
