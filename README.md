@@ -23,7 +23,7 @@ cd web && npm install && npm run dev   # open the cockpit -> http://localhost:80
 
 > Part of **The Wire** — a witnessed substrate for agents: **two modes** (CALL and CHANNEL) over a lean wire any mind acts on, with a witness that makes agents continuous, auditable, and federated. Capability is composed *above* the wire by three more arms.
 > **The four arms:** [http-mcp](https://github.com/rrrishi123/http-mcp) (WIRE) · [8](https://github.com/rrrishi123/8) (WITNESS) · [pilot](https://github.com/rrrishi123/pilot) (HOST) · [adapters](https://github.com/rrrishi123/adapters) (ARMS)
-> **The idea, stated:** [docs/four-system.md](docs/four-system.md) — two atoms, four arms as protocol, inscription-is-truth, digest-continuity ([FABLE.md](FABLE.md) is the same idea as story).
+> **The idea, stated:** [docs/four-system.md](docs/four-system.md) — two atoms, four arms as protocol, inscription-is-truth, digest-continuity ([docs/lore/FABLE.md](docs/lore/FABLE.md) is the same idea as story).
 > **Going further — multi-host:** [native peer join](docs/peer-join.md) (`PEER_HUB=http://hub-host:7070 collector up`).
 
 </details>
