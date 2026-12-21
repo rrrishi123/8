@@ -5134,5 +5134,15 @@ func main() {
 	c.witnessReborn(*listen)           // a witness witnesses its own discontinuity: mark this (re)birth on the durable ledger so a restart is SEEN, not inferred
 	go c.watchOrgans(30 * time.Second) // #10079: feel the organs — TCP-probe brokers, inscribe transitions only; sensor, never actuator
 	go codexBudgetLoop(ctx, time.Minute)
+	// lever (a), ready.go: readiness on its own loopback-only door, so the
+	// supervisor's life-or-death probe never queues behind the public listener
+	// or the expensive handlers. The main listener never depends on it.
+	if rp := readySockPath(*listen); rp != "" {
+		if err := c.serveReady(rp); err != nil {
+			log.Printf("ready door: %v — watch falls back to TCP /health", err)
+		} else {
+			log.Printf("ready door: unix %s (O(1) /ready, probed by watch)", rp)
+		}
+	}
 	log.Fatal(http.Serve(ln, handler))
 }
