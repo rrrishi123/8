@@ -14,8 +14,8 @@ func TestTabcostWants(t *testing.T) {
 	}{
 		{"", id, "http://localhost:8090/#v=canvas", true}, // no selector: today's full walk
 		{"", "", "", true},
-		{id, id, "https://example.test/", true},                  // by targetId, exact
-		{id[:8], id, "https://example.test/", false},             // a prefix is not the id
+		{id, id, "https://example.test/", true},                          // by targetId, exact
+		{id[:8], id, "https://example.test/", false},                     // a prefix is not the id
 		{"localhost:8090", id, "http://localhost:8090/#v=canvas", true},  // by url substring
 		{"localhost:8088", id, "http://localhost:8090/#v=canvas", false}, // another port is another tab
 		{"#c=tcb34o", id, "http://localhost:8090/#c=tcb34o", true},       // the cockpit's own self id in the hash
