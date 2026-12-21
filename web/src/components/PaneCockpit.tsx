@@ -23,7 +23,10 @@ export function PaneCockpit({ cardKey }: { cardKey?: string } = {}) {
       try {
         const all = await identity();
         if (dead) return;
-        setPanes(all.filter((p) => p.pane && (p.cmd || '').toLowerCase().includes('claude')));
+        // A MIND is whatever the collector's harness table says (claude-code, codex,
+        // grok, antigravity, …) — never a client-side name match (#11073). A collector
+        // older than the harness field falls back to the old claude-only heuristic.
+        setPanes(all.filter((p) => p.pane && (p.harness !== undefined ? p.harness !== '' : (p.cmd || '').toLowerCase().includes('claude'))));
       } catch { /* collector away — keep the last roster */ }
     };
     load();

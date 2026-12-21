@@ -136,7 +136,10 @@ func (c *collector) epochLoop() {
 		}
 		ticked := false
 		for _, p := range tmuxPanes() {
-			if harnessKind(p.Cmd) == "" {
+			// Only kinds whose transcript the identity chain can FIND. For any other
+			// mind the fallback content-scan would read the whole project dir every
+			// tick and never match (#11046/#11047) — a present, mute card walks nothing.
+			if k := harnessKind(p.Cmd); k == "" || !transcriptResolvable(k) {
 				continue
 			}
 			path, _ := paneTranscript(tb, p.ID)

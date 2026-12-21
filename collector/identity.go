@@ -39,8 +39,12 @@ func tmuxRun(tb string, args ...string) error {
 // ── TMUX — the agents' surface, native (the system's own eyes, no claude-deck) ──
 // ID is the pane as this witness KNOWS it: bare "%N" on a one-socket install,
 // "<socket>/%N" when the witness probes several servers; Socket is that server's
-// name ("" = the inherited default).
-type tmuxPaneRec struct{ ID, Loc, Cmd, Title, Socket string }
+// name ("" = the inherited default). Cmd is the command the pane is KNOWN by:
+// the pane's own comm, or — for a launcher such as "agent-host-2.0." — its
+// child's comm (resolveLauncherCmd, harness.go), so every harnessKind(p.Cmd)
+// site sees the harness and not the launcher; Launcher keeps the original comm
+// then.
+type tmuxPaneRec struct{ ID, Loc, Cmd, Title, Socket, Launcher string }
 
 // Replaceable in tests: changing HOME alone does not isolate a live tmux server.
 var tmuxBin = findTmuxBin
@@ -65,6 +69,9 @@ func tmuxPanes() []tmuxPaneRec {
 	if tb == "" {
 		return nil
 	}
+	// Every server this witness probes is listed (tmuxEachSocket); ids are
+	// qualified per socket. The format is the registry's 4-field one (title last:
+	// a title may itself contain '|').
 	var panes []tmuxPaneRec
 	tmuxEachSocket(tb, []string{"list-panes", "-a", "-F", "#{pane_id}|#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_title}"}, func(s tmuxSock, ln string) {
 		f := strings.SplitN(ln, "|", 4)
@@ -72,6 +79,24 @@ func tmuxPanes() []tmuxPaneRec {
 			panes = append(panes, tmuxPaneRec{ID: qualifyPane(s, f[0]), Loc: f[1], Cmd: f[2], Title: f[3], Socket: s.Name})
 		}
 	})
+	// LAUNCHER RESOLUTION (harness.go, #11073): a pane whose comm only launches a
+	// harness is known by its child's comm. Pids come from the registry's own
+	// pid listing (tmuxPanePids, ids qualified the same way), fetched ONLY when a
+	// launcher is present — the common case pays nothing extra.
+	for i := range panes {
+		if !harnessLauncher(panes[i].Cmd) {
+			continue
+		}
+		pids := tmuxPanePids(tb)
+		for j := range panes {
+			if harnessLauncher(panes[j].Cmd) {
+				if c := resolveLauncherCmd(panes[j].Cmd, launcherChildComms(pids[panes[j].ID])); c != panes[j].Cmd {
+					panes[j].Launcher, panes[j].Cmd = panes[j].Cmd, c
+				}
+			}
+		}
+		break
+	}
 	return panes
 }
 
@@ -622,6 +647,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		At      string   `json:"declared_at,omitempty"`
 		Account string   `json:"account,omitempty"` // the seat's CLAUDE_CONFIG_DIR, read from its process env (identity_account.go): twins of one uuid differ here
 		Socket  string   `json:"socket,omitempty"`  // tmux_sockets.go: the server the seat lives on — with Account and UUID, the identity that tells twins apart
+		Harness string   `json:"harness,omitempty"` // harnessKind of the pane: claude-code | codex | grok | antigravity; "" = not a mind (shell, pilot, launcher with no harness child)
 	}
 	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes, ids qualified like tmuxPanes()
 	uu := paneUUIDs()
@@ -655,7 +681,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		if uuid != "" { // only a mind's seat carries an account; shells and pilots do not
 			acct = accounts[seatPid(p.ID)]
 		}
-		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct, Socket: p.Socket})
+		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct, Socket: p.Socket, Harness: harnessKind(p.Cmd)})
 	}
 	declMu.Lock()
 	for u, d := range declared {

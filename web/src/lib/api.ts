@@ -153,7 +153,7 @@ export async function replaySeries(name: string): Promise<{ fired: number; resul
 }
 
 // ── PANE COCKPIT (#641) — the fan-out nerve's UI side ────────────────────────
-export interface PaneIdentity { pane?: string; cmd?: string; title?: string; uuid?: string; name?: string; jsonl?: string }
+export interface PaneIdentity { pane?: string; cmd?: string; title?: string; uuid?: string; name?: string; jsonl?: string; account?: string; harness?: string }
 export async function identity(): Promise<PaneIdentity[]> {
   const r = await fetch(`${BASE}/identity`);
   const j = await r.json();
