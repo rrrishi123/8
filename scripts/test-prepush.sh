@@ -13,6 +13,7 @@
 #   5  a root commit pushed as a new branch, with the token            -> refused
 #   6-9 commit MESSAGES carrying attribution/session trailers (#16)      -> refused
 #   10 a clean message                                                 -> passes
+#   11 'generated with' that names no model (pmf #11251's negative case)  -> passes
 set -u
 TOKEN="/Use""rs/x"   # == the home-path deny pattern at run time; split so the source does not match
 HOOK_SRC="$(cd "$(dirname "$0")/.." && pwd)/.githooks/pre-push"
@@ -70,4 +71,5 @@ mkmsg g "$SESS"; check "7 message with a Claude-Session trailer" "$(push g)" 1
 mkmsg h "$GEN";  check "8 message with the emoji-prefixed generated-with line" "$(push h)" 1
 mkmsg i "   generated with claude, indented"; check "9 message with an indented generated-with line" "$(push i)" 1
 mkmsg j "plain message, nothing to flag"; check "10 clean message" "$(push j)" 0
+mkmsg k "generated with care by the team, no model named"; check "11 generated-with without a model name" "$(push k)" 0
 [ "$fail" = 0 ] && echo "ALL OK" || { echo "FAILURES"; exit 1; }
