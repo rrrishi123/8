@@ -22,10 +22,13 @@ func TestConfVerdict(t *testing.T) {
 		in   []confResult
 		want string
 	}{
-		"none":              {nil, "unknown"},
-		"all green":         {[]confResult{g, g}, "green"},
-		"unknown not green": {[]confResult{g, u}, "unknown"},
-		"broken wins":       {[]confResult{u, b, g}, "broken"},
+		"none":               {nil, "unknown"},
+		"all green":          {[]confResult{g, g}, "green"},
+		"unknown not green":  {[]confResult{g, u}, "unknown"},
+		"broken wins":        {[]confResult{u, b, g}, "broken"},
+		"degraded > unknown": {[]confResult{g, u, {State: "degraded"}}, "degraded"},
+		"broken > degraded":  {[]confResult{{State: "degraded"}, b}, "broken"},
+		"strange is unknown": {[]confResult{g, {State: "weird"}}, "unknown"},
 	} {
 		if got := confVerdict(c.in); got != c.want {
 			t.Errorf("%s: confVerdict = %q, want %q", name, got, c.want)
@@ -85,6 +88,12 @@ func strictHub() http.Handler {
 			http.Error(w, `{"error":"rail:off-box-keyboard"}`, 403)
 		case "/panes/tap":
 			http.Error(w, `{"error":"rail:foreign-origin"}`, 403)
+		case "/tmuxpane":
+			if !isLoopbackAddr(r.RemoteAddr) {
+				http.Error(w, `{"error":"rail:off-box-read"}`, 403)
+				return
+			}
+			io.WriteString(w, "screen") // loopback read, NO Allow-Origin
 		default:
 			io.WriteString(w, "screen") // a read with NO Allow-Origin
 		}
@@ -145,9 +154,9 @@ func TestRunConformance_PanicIsUnknown(t *testing.T) {
 func TestRunConformance_BrowserProbesHitTheRealMiddleware(t *testing.T) {
 	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{}`) })
 	cockpit := cockpitOrigins(nil, ":7070")
-	chain := cors(nil, cockpit, auth("", originRail(cockpit, stub)))
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(stub))))
 	rep := runConformance(chain, "%1", time.Now())
-	want := map[string]string{"foreign-origin-write": "green", "foreign-origin-read": "green", "image-shaped-action-get": "green"}
+	want := map[string]string{"foreign-origin-write": "green", "foreign-origin-read": "green", "image-shaped-action-get": "green", "offbox-confidential-read": "green"}
 	for _, c := range rep.Checks {
 		if w, ok := want[c.Name]; ok && c.State != w {
 			t.Errorf("%s = %s (%s), want %s", c.Name, c.State, c.Reason, w)
@@ -165,5 +174,63 @@ func TestHandleConformance_BeforeFirstPassIsUnknown(t *testing.T) {
 	(&collector{}).handleConformance(rec, httptest.NewRequest("GET", "/conformance", nil))
 	if !strings.Contains(rec.Body.String(), `"verdict":"unknown"`) {
 		t.Fatalf("before the first pass: %s", rec.Body.String())
+	}
+}
+
+// The marker is a LABEL: every probe carries it, and a request that carries it
+// is judged exactly like one that does not (the real rails never read it).
+func TestConfProbeMarkerIsNotAPass(t *testing.T) {
+	var seen []string
+	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get(confProbeHeader))
+		io.WriteString(w, `{}`)
+	})
+	runConformance(rec, "%1", time.Now())
+	if len(seen) != len(confProbes()) {
+		t.Fatalf("handler saw %d probes, want %d", len(seen), len(confProbes()))
+	}
+	for i, v := range seen {
+		if v != confProbeValue {
+			t.Fatalf("probe %d carried %q, want %q", i, v, confProbeValue)
+		}
+	}
+	// a forged marker on a foreign-origin write is still refused by the real middleware
+	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{}`) })
+	cockpit := cockpitOrigins(nil, ":7070")
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(stub))))
+	req := httptest.NewRequest("POST", "/panes/send", strings.NewReader(`{"panes":["%999999"],"text":"x"}`))
+	req.RemoteAddr = confLoopback
+	req.Header.Set("Origin", confForeign)
+	req.Header.Set(confProbeHeader, confProbeValue)
+	w := httptest.NewRecorder()
+	chain.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "rail:foreign-origin") {
+		t.Fatalf("a request wearing the probe marker slipped the origin rail: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestConfSkew(t *testing.T) {
+	for name, c := range map[string]struct {
+		self  string
+		peers map[string]string
+		want  string
+	}{
+		"no own build":     {"", map[string]string{"a": "v0.0.5"}, "unknown"},
+		"no peers":         {"v0.0.5", map[string]string{}, "green"},
+		"same build":       {"v0.0.5", map[string]string{"a": "v0.0.5", "b": "v0.0.5"}, "green"},
+		"silent peer only": {"v0.0.5", map[string]string{"a": ""}, "green"},
+		"one behind":       {"v0.0.5", map[string]string{"a": "v0.0.5", "b": "ac646f0+797e706-local"}, "degraded"},
+	} {
+		got := confSkew(c.self, c.peers)
+		if got.State != c.want {
+			t.Errorf("%s: state %s (%s), want %s", name, got.State, got.Reason, c.want)
+		}
+		if got.Name != "fleet-version-skew" || got.Arm != "host" {
+			t.Errorf("%s: identity %+v", name, got)
+		}
+	}
+	d := confSkew("v0.0.5", map[string]string{"omega": "old", "alpha": "older"})
+	if !strings.Contains(d.Reason, "alpha=older omega=old") {
+		t.Fatalf("differing hosts must be named in a stable order: %q", d.Reason)
 	}
 }

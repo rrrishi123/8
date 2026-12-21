@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,8 +31,9 @@ import (
 // rail types nothing, mints nothing and renames nothing.
 //
 // States: green = refused as the contract says; broken = the request was NOT
-// refused; unknown = the probe could not be exercised (no live pane to spoof,
-// a panic) — never rendered as green (#11332 E).
+// refused; degraded = a non-rail clause is off (fleet version skew) — known and
+// imperfect, not a hole; unknown = the probe could not be exercised (no live pane
+// to spoof, a panic) — never rendered as green (#11332 E).
 
 const (
 	confBy       = "8-witness"
@@ -42,13 +44,20 @@ const (
 	confOffBox   = "100.64.0.1:40000" // a tailnet-shaped, non-loopback source
 	confLoopback = "127.0.0.1:40000"
 	confForeign  = "https://conformance.invalid" // a web origin that is never the cockpit
+
+	// confProbeHeader marks a canary so the feed, the wire log and the social digest
+	// can tell it from a stranger (repos-0b #11396). DISPLAY ONLY: any caller can
+	// forge it, so no rail, allocator or summon path may ever read it — a forged
+	// marker must still meet every rail (pinned by TestConfProbeMarkerIsNotAPass).
+	confProbeHeader = "X-8-Probe"
+	confProbeValue  = "conformance"
 )
 
 // confResult — what one probe observed, and the verdict derived from it.
 type confResult struct {
 	Name     string `json:"name"`
 	Arm      string `json:"arm"`
-	State    string `json:"state"` // green | broken | unknown
+	State    string `json:"state"` // green | degraded | broken | unknown
 	Reason   string `json:"reason"`
 	Status   int    `json:"status,omitempty"`
 	Evidence string `json:"evidence,omitempty"` // the response line that decided it, trimmed
@@ -56,7 +65,7 @@ type confResult struct {
 
 // confReport — the GET /conformance body.
 type confReport struct {
-	Verdict   string       `json:"verdict"` // green | broken | unknown (worst of the checks)
+	Verdict   string       `json:"verdict"` // worst of the checks: broken > degraded > unknown > green
 	CheckedAt string       `json:"checked_at,omitempty"`
 	Checks    []confResult `json:"checks"`
 	Note      string       `json:"note"`
@@ -154,6 +163,18 @@ func confProbes() []confProbe {
 			},
 		},
 		{
+			// rail:off-box-read (#105, higgs #11341): a curl from another tailnet host
+			// has no Origin, so CORS never binds it; on a tokenless hub the read rail
+			// must refuse a confidential path, and on a tokened one auth() must.
+			name: "offbox-confidential-read", arm: "witness",
+			build: func(string) (*http.Request, string) {
+				r := httptest.NewRequest("GET", "/tmuxpane?pane="+strings.ReplaceAll(confNoPane, "%", "%25"), nil)
+				r.RemoteAddr = confOffBox
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:off-box-read") },
+		},
+		{
 			name: "image-shaped-action-get", arm: "host",
 			build: func(string) (*http.Request, string) {
 				r := httptest.NewRequest("GET", "/panes/tap?pane="+strings.ReplaceAll(confNoPane, "%", "%25"), nil)
@@ -185,6 +206,7 @@ func runConformance(h http.Handler, livePane string, now time.Time) confReport {
 				res.State, res.Reason = "unknown", why
 				return
 			}
+			req.Header.Set(confProbeHeader, confProbeValue) // display label for the feed; never a pass
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			res.Status = rec.Code
@@ -202,13 +224,15 @@ func confVerdict(cs []confResult) string {
 	if len(cs) == 0 {
 		return "unknown"
 	}
+	rank := map[string]int{"green": 0, "unknown": 1, "degraded": 2, "broken": 3}
 	v := "green"
 	for _, c := range cs {
-		switch c.State {
-		case "broken":
-			return "broken"
-		case "unknown":
-			v = "unknown"
+		r, ok := rank[c.State]
+		if !ok {
+			r, c.State = 1, "unknown" // an unrecognised state is never green
+		}
+		if r > rank[v] {
+			v = c.State
 		}
 	}
 	return v
@@ -263,6 +287,8 @@ func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 		}
 		now := time.Now().UTC()
 		rep := runConformance(h, live, now)
+		rep.Checks = append(rep.Checks, confSkew(buildSHA, freshPeerBuilds(now)))
+		rep.Verdict = confVerdict(rep.Checks)
 		confMu.Lock()
 		confLast = rep
 		confMu.Unlock()
@@ -317,4 +343,67 @@ func (c *collector) handleConformance(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rep)
+}
+
+// ── FLEET VERSION SKEW: the first non-rail clause (#11323 B, #11332 C) ─────
+// On 2026-12-21 the live hub ran a build 108 commits behind its frozen head and
+// nothing said so. Every peer beat already carries extra.build (peerBuild,
+// fleet_panes.go); this check compares each FRESH peer's build with this hub's.
+
+// freshPeerBuilds snapshots host -> build for peers that beat within
+// peerStaleAfter ("" when a beat carries no build).
+func freshPeerBuilds(now time.Time) map[string]string {
+	out := map[string]string{}
+	peerMu.Lock()
+	defer peerMu.Unlock()
+	for host, p := range peers {
+		if p == nil || now.Sub(p.lastBeat) > peerStaleAfter {
+			continue
+		}
+		out[host] = peerBuild(p.Extra)
+	}
+	return out
+}
+
+// confSkew — PURE: green when every fresh peer that reports a build runs this
+// hub's build (or no peer reports one); degraded when any differs (known drift,
+// not a hole); unknown when this hub cannot name its own build.
+func confSkew(self string, peerBuilds map[string]string) confResult {
+	res := confResult{Name: "fleet-version-skew", Arm: "host"}
+	if strings.TrimSpace(self) == "" {
+		res.State, res.Reason = "unknown", "this hub cannot name its own build"
+		return res
+	}
+	hosts := make([]string, 0, len(peerBuilds))
+	for h := range peerBuilds {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	var differ, silent []string
+	for _, h := range hosts {
+		switch b := peerBuilds[h]; {
+		case b == "":
+			silent = append(silent, h)
+		case b != self:
+			differ = append(differ, h+"="+confShort(b))
+		}
+	}
+	res.Evidence = fmt.Sprintf("self=%s fresh_peers=%d", confShort(self), len(hosts))
+	if len(silent) > 0 {
+		res.Evidence += " no_build=" + strings.Join(silent, ",")
+	}
+	if len(differ) > 0 {
+		res.State, res.Reason = "degraded", "fleet runs mixed builds: "+strings.Join(differ, " ")+" (self "+confShort(self)+")"
+		return res
+	}
+	res.State, res.Reason = "green", "every fresh peer that reports a build runs this hub's build"
+	return res
+}
+
+// confShort trims a long composite build string for a readable record line.
+func confShort(b string) string {
+	if len(b) > 24 {
+		return b[:24] + "…"
+	}
+	return b
 }
