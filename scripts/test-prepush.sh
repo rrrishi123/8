@@ -11,6 +11,9 @@
 #   3  a forced push that REMOVES the token                            -> passes
 #   4  a clean new branch and a clean update                           -> pass
 #   5  a root commit pushed as a new branch, with the token            -> refused
+#   6-9 commit MESSAGES carrying attribution/session trailers (#16)      -> refused
+#   10 a clean message                                                 -> passes
+#   11 'generated with' that names no model (pmf #11251's negative case)  -> passes
 set -u
 TOKEN="/Use""rs/x"   # == the home-path deny pattern at run time; split so the source does not match
 HOOK_SRC="$(cd "$(dirname "$0")/.." && pwd)/.githooks/pre-push"
@@ -55,4 +58,18 @@ git init -q --bare "$T/e.git"; git init -q -b next "$T/e"; mkdir -p "$T/e/.githo
 git -C "$T/e" config core.hooksPath .githooks; git -C "$T/e" remote add origin "$T/e.git"
 echo "home=$TOKEN" > "$T/e/f.txt"; $G -C "$T/e" add -A; $G -C "$T/e" commit -qm root
 check "5 root commit with the token" "$(push e)" 1
+# ── commit-MESSAGE scan (#16): trailers in newly pushed commits are refused.
+# The strings are assembled at run time so this file never carries one.
+CO="Co-Authored""-By: Claude <noreply@anthropic.com>"
+SESS="Claude-Sess""ion: https://claude.ai/code/sess""ion_0123"
+GEN="\360\237\244\226 Generated"" with [Claude Code](https://claude.com/claude-code)"   # robot emoji prefix: the line the old anchor missed
+mkmsg() { # mkmsg <name> <message>: a clean one-file commit on a new branch with that message
+  mk "$1"; git -C "$T/$1" switch -qc feat; echo clean > "$T/$1/m.txt"; $G -C "$T/$1" add -A; $G -C "$T/$1" commit -qm "$(printf 'tidy\n\n%b' "$2")"
+}
+mkmsg f "$CO";   check "6 message with a Co-Authored-By trailer" "$(push f)" 1
+mkmsg g "$SESS"; check "7 message with a Claude-Session trailer" "$(push g)" 1
+mkmsg h "$GEN";  check "8 message with the emoji-prefixed generated-with line" "$(push h)" 1
+mkmsg i "   generated with claude, indented"; check "9 message with an indented generated-with line" "$(push i)" 1
+mkmsg j "plain message, nothing to flag"; check "10 clean message" "$(push j)" 0
+mkmsg k "generated with care by the team, no model named"; check "11 generated-with without a model name" "$(push k)" 0
 [ "$fail" = 0 ] && echo "ALL OK" || { echo "FAILURES"; exit 1; }
