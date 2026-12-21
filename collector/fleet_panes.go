@@ -142,6 +142,7 @@ type fleetHost struct {
 	At         string      `json:"at,omitempty"`
 	AgeS       int         `json:"age_s"`
 	Stale      bool        `json:"stale"`
+	Proven     bool        `json:"proven"`      // the lane's beat was judged by the hub's token (peers.go peer.Proven); false = UNVERIFIED, the cockpit labels it and asks before driving a row. The local lane is always proven (its own tmux).
 	PanesOrgan bool        `json:"panes_organ"` // false: the host beats but its beater predates the organ — the lane is shown, empty, labelled
 	Build      string      `json:"build,omitempty"`
 	Addr       string      `json:"addr,omitempty"` // the host's own collector, for the rows a cut left out
@@ -164,7 +165,7 @@ func (c *collector) handleFleetPanes(w http.ResponseWriter, r *http.Request) {
 	}
 	loc := c.localFleetPanes()
 	hosts := []fleetHost{{
-		Host: fleetLocalHost(), Local: true, At: loc.At, PanesOrgan: true,
+		Host: fleetLocalHost(), Local: true, At: loc.At, PanesOrgan: true, Proven: true,
 		Build: buildSHA, Total: loc.Total, Panes: loc.Panes,
 	}}
 	now := time.Now()
@@ -175,7 +176,7 @@ func (c *collector) handleFleetPanes(w http.ResponseWriter, r *http.Request) {
 			continue // /peers' GET prunes it; a read of this door never mutates the roster
 		}
 		h := fleetHost{Host: host, At: p.At, AgeS: int(age.Seconds()), Stale: age > peerStaleAfter,
-			Build: peerBuild(p.Extra), Addr: p.Addr, Panes: []fleetPane{}}
+			Proven: p.Proven, Build: peerBuild(p.Extra), Addr: p.Addr, Panes: []fleetPane{}}
 		if panesPopulated(p.Panes) {
 			var o fleetPanesOrgan
 			if json.Unmarshal(p.Panes, &o) == nil {
