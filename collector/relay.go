@@ -164,9 +164,12 @@ func relayExecute(selfBase string, client *http.Client, cmd relayCmd) relayResul
 	// undeclared loopback caller on this peer. It carries the hub-side actor —
 	// or "relay/<hub>", a label that names no mind — so this peer's own rails
 	// (R2 foreign-actor) judge it exactly as they would a stranger on the LAN.
-	req.Header.Set("X-8-Actor", relayActorHeader(cmd.By, cmd.Hub))
+	req.Header.Set("X-8-Actor", relayActorHeader(cmd.Hub)) // ALWAYS the relay label, never the hub-side name (higgs #11113)
 	if h := strings.TrimSpace(cmd.Hub); h != "" {
 		req.Header.Set("X-8-Relay", h)
+	}
+	if by := relayByHeader(cmd.By); by != "" {
+		req.Header.Set("X-8-Relay-By", by) // witness only; the peer's rails never read it as an identity
 	}
 	resp, err := client.Do(req)
 	if err != nil {

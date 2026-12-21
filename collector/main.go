@@ -1615,6 +1615,14 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			}
 			return roleUUID(label)
 		})
+		// RELAYED CALLER (relay_actor.go): a command pulled from a hub arrives on
+		// our own loopback as "relay/<hub>", a mind of no hub, so hubActor said
+		// foreign. It is allowed exactly as an undeclared loopback caller would be
+		// — the operator at a REMOTE cockpit — and only if THIS host advertised
+		// drive=drive (EIGHT_PEER_DRIVE). view/off: it stays foreign.
+		if handled, foreign := relayCallerAllowed(actor, isLoopbackAddr(r.RemoteAddr), peerDriveModeEnv()); handled {
+			rc.foreign = foreign
+		}
 	}
 	note := ""
 	if set := loadAllowlist(); len(set) > 0 {
@@ -1643,6 +1651,16 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	queued := map[string]int{}
 	deniedRemote := 0
 	for host, panes := range remote {
+		// R2 for the CALLER first (higgs #11113): a remote target is reached only by
+		// a mind of THIS hub or the operator on loopback — the rails ran on local
+		// targets only, so a stranger could otherwise ride the relay with any name.
+		if rc.foreign {
+			for _, p := range panes {
+				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:foreign-actor"})
+				deniedRemote++
+			}
+			continue
+		}
 		if ok, why := relayDriveAllowed(host); !ok {
 			for _, p := range panes {
 				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:peer-drive: " + why})

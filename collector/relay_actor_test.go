@@ -2,7 +2,8 @@ package main
 
 // The relay hop carries identity and respects posture (relay_actor.go). Pure
 // cores first, then the peer side through an httptest server, then the hub-side
-// roster gate — no tmux, no live peer.
+// roster gate — no tmux, no live peer. higgs #11113: the forwarded actor is NEVER
+// the hub-side name, so no caller can ride the relay as a peer-local identity.
 
 import (
 	"encoding/json"
@@ -13,17 +14,39 @@ import (
 	"time"
 )
 
-func TestRelayActorHeader(t *testing.T) {
-	cases := []struct{ by, hub, want string }{
-		{"pmf (00000000) fed-A %1", "hubA", "pmf (00000000) fed-A %1"}, // a declared caller keeps its name
-		{"  spaced  ", "hubA", "spaced"},
-		{"", "hubA", "relay/hubA"}, // undeclared on the hub -> a label that is a mind of no hub
-		{"", "", "relay/unknown"},  // no hub name either: still never empty
-		{"", "  ", "relay/unknown"},
+func TestRelayActorHeader_AlwaysTheLabel(t *testing.T) {
+	for hub, want := range map[string]string{"hubA": "relay/hubA", "  hubA  ": "relay/hubA", "": "relay/unknown", "  ": "relay/unknown"} {
+		if got := relayActorHeader(hub); got != want {
+			t.Errorf("relayActorHeader(%q) = %q, want %q", hub, got, want)
+		}
+	}
+	if relayByHeader("  mind-a (00000000) fed-A %1 ") != "mind-a (00000000) fed-A %1" || relayByHeader("") != "" {
+		t.Fatal("relayByHeader must trim and pass the caller through for the witness only")
+	}
+}
+
+func TestRelayCallerAllowed_PeerSide(t *testing.T) {
+	cases := []struct {
+		actor    string
+		loopback bool
+		mode     string
+		handled  bool
+		foreign  bool
+	}{
+		{"relay/hubA", true, "drive", true, false}, // the operator at a remote cockpit, host consented
+		{"relay/hubA", true, "view", true, true},   // pixels cross, input does not
+		{"relay/hubA", true, "off", true, true},    // nothing crosses
+		{"relay/hubA", true, "", true, true},       // unadvertised = fail closed
+		{"relay/hubA", false, "drive", true, true}, // the label from the LAN is a stranger
+		{"relay/unknown", true, "drive", true, false},
+		{"%3", true, "drive", false, false}, // not a relay actor: the normal rails decide
+		{"mind-a (00000000) fed-A %1", true, "drive", false, false},
+		{"", true, "drive", false, false},
 	}
 	for _, c := range cases {
-		if got := relayActorHeader(c.by, c.hub); got != c.want {
-			t.Errorf("relayActorHeader(%q,%q) = %q, want %q", c.by, c.hub, got, c.want)
+		h, f := relayCallerAllowed(c.actor, c.loopback, c.mode)
+		if h != c.handled || f != c.foreign {
+			t.Errorf("relayCallerAllowed(%q, loopback=%v, %q) = (%v,%v), want (%v,%v)", c.actor, c.loopback, c.mode, h, f, c.handled, c.foreign)
 		}
 	}
 }
@@ -84,41 +107,54 @@ func TestRelayDriveAllowed_Roster(t *testing.T) {
 	}
 }
 
-// Peer side: a pulled command arrives on the peer's loopback WITH the hub-side
-// actor (or the relay label) and the hub's name — never as an anonymous caller.
-func TestRelayExecute_CarriesIdentity(t *testing.T) {
-	type seen struct{ actor, relay, ctype, method string }
+// Peer side: a pulled command arrives on the peer's loopback as the relay label
+// — never the hub-side name — with the hub and the original caller as witness
+// headers. A caller asserting a peer-local identity on the hub cannot ride it.
+func TestRelayExecute_NeverForwardsTheName(t *testing.T) {
+	type seen struct{ actor, relay, by, ctype, method string }
 	var got []seen
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, seen{r.Header.Get("X-8-Actor"), r.Header.Get("X-8-Relay"), r.Header.Get("Content-Type"), r.Method})
+		got = append(got, seen{r.Header.Get("X-8-Actor"), r.Header.Get("X-8-Relay"), r.Header.Get("X-8-Relay-By"), r.Header.Get("Content-Type"), r.Method})
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
 
-	relayExecute(srv.URL, srv.Client(), relayCmd{ID: "1", Method: "post", Path: "/panes/send", Body: json.RawMessage(`{"panes":["%1"],"text":"x"}`), By: "mind-a (00000000) fed-A %1", Hub: "hubA"})
-	relayExecute(srv.URL, srv.Client(), relayCmd{ID: "2", Method: "get", Path: "/health", Hub: "hubA"})
+	relayExecute(srv.URL, srv.Client(), relayCmd{ID: "1", Method: "post", Path: "/panes/send", Body: json.RawMessage(`{"panes":["%1"],"text":"x"}`), By: "%3", Hub: "hubA"})
+	relayExecute(srv.URL, srv.Client(), relayCmd{ID: "2", Method: "get", Path: "/health", By: "mind-a (00000000) fed-A %1", Hub: "hubA"})
 	relayExecute(srv.URL, srv.Client(), relayCmd{ID: "3", Method: "get", Path: "/health"})
 
 	if len(got) != 3 {
 		t.Fatalf("peer saw %d requests, want 3", len(got))
 	}
-	if got[0].actor != "mind-a (00000000) fed-A %1" || got[0].relay != "hubA" || got[0].ctype != "application/json" || got[0].method != "POST" {
-		t.Fatalf("declared caller not carried: %+v", got[0])
+	if got[0].actor != "relay/hubA" || got[0].by != "%3" || got[0].relay != "hubA" || got[0].ctype != "application/json" || got[0].method != "POST" {
+		t.Fatalf("an asserted pane id must arrive as the relay label with the name in X-8-Relay-By only: %+v", got[0])
 	}
-	if got[1].actor != "relay/hubA" || got[1].relay != "hubA" || got[1].method != "GET" {
-		t.Fatalf("undeclared hub caller must become relay/<hub>: %+v", got[1])
+	if got[1].actor != "relay/hubA" || got[1].by != "mind-a (00000000) fed-A %1" || got[1].method != "GET" {
+		t.Fatalf("a declared hub caller must still arrive as the relay label: %+v", got[1])
 	}
-	if got[2].actor != "relay/unknown" || got[2].relay != "" {
-		t.Fatalf("no hub name: actor still never empty, no X-8-Relay: %+v", got[2])
+	if got[2].actor != "relay/unknown" || got[2].relay != "" || got[2].by != "" {
+		t.Fatalf("no hub, no caller: label still never empty, no witness headers: %+v", got[2])
 	}
 }
 
-// The peer's own rail sees the relay label as FOREIGN: it is a mind of no hub.
-func TestRelayLabel_IsForeignOnThePeer(t *testing.T) {
-	resolve := func(string) string { return "" }
-	for _, actor := range []string{"relay/hubA", "relay/unknown"} {
-		if hubActor(actor, map[string]bool{"%1": true}, map[string]bool{}, map[string]bool{}, resolve) {
+// The peer's own identity rail never admits a relay label, with or without a
+// peer-local pane or mind name appended — admission is relayCallerAllowed only.
+func TestRelayLabel_IsForeignToHubActor(t *testing.T) {
+	resolve := func(label string) string {
+		if label == "mind-a" {
+			return "00000000-0000-4000-8000-000000000001"
+		}
+		return ""
+	}
+	live := map[string]bool{"%3": true}
+	uuids := map[string]bool{"00000000-0000-4000-8000-000000000001": true}
+	for _, actor := range []string{"relay/hubA", "relay/unknown", "relay/hubA/%3", "relay/hubA/mind-a", "relay/hubA/00000000-0000-4000-8000-000000000001"} {
+		if hubActor(actor, live, uuids, map[string]bool{}, resolve) {
 			t.Fatalf("%q must never pass as a mind of this hub", actor)
 		}
+	}
+	// and the very names it wraps DO pass, which is why they are never forwarded
+	if !hubActor("%3", live, uuids, map[string]bool{}, resolve) || !hubActor("mind-a", live, uuids, map[string]bool{}, resolve) {
+		t.Fatal("sanity: the raw peer-local names are minds here — forwarding them verbatim was the hole")
 	}
 }
