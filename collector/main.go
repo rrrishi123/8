@@ -1635,18 +1635,31 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		out = append(out, railVerdict{Pane: p, Sent: ok})
 	}
 	// relay the remote targets — one queued /panes/send command per peer host.
+	// GATE (relay_actor.go): typing crosses only to a peer that ADVERTISED
+	// drive=drive, the same fail-closed rule as /via; a refused host's targets
+	// come back denied with why, like any other rail — observable, never silent.
+	// The queued command carries this caller's actor and this hub's name, so the
+	// peer's own rails judge it as a stranger, never as an undeclared local caller.
 	queued := map[string]int{}
+	deniedRemote := 0
 	for host, panes := range remote {
+		if ok, why := relayDriveAllowed(host); !ok {
+			for _, p := range panes {
+				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:peer-drive: " + why})
+				deniedRemote++
+			}
+			continue
+		}
 		body, _ := json.Marshal(map[string]any{"panes": panes, "text": req.Text, "force": req.Force})
 		relayEnqueue(host, relayCmd{
 			ID: newRelayID(), Method: "post", Path: "/panes/send", Body: body,
-			By: actorOf(r, ""), At: time.Now().UTC().Format(time.RFC3339),
+			By: actorOf(r, ""), Hub: selfHostName(), At: time.Now().UTC().Format(time.RFC3339),
 		})
 		queued[host] = len(panes)
 	}
-	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)))
+	c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"panes.send","params":{"sent":%d,"total":%d,"denied":%d}}}`, n, len(local), len(denied)+deniedRemote))
 	w.Header().Set("Content-Type", "application/json")
-	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied), "targets": out, "queued": queued}
+	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied) + deniedRemote, "targets": out, "queued": queued}
 	if note != "" {
 		reply["note"] = note
 	}
