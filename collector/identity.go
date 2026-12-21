@@ -20,20 +20,27 @@ import (
 // exec means a hung tmux costs at most this timeout of lock-hold, then the
 // handler proceeds with the honest degraded answer (pane unresolvable), and
 // the readiness guard can revive a collector that did wedge.
+//
+// Both route the argv to the server that owns its "-t" pane (socketArgs,
+// tmux_sockets.go): a "<socket>/%N" target reaches ITS server with its local id,
+// a bare "%N" the default server. One-socket installs pass the argv unchanged.
 func tmuxOut(tb string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, tb, args...).Output()
+	return exec.CommandContext(ctx, tb, socketArgs(args)...).Output()
 }
 
 func tmuxRun(tb string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, tb, args...).Run()
+	return exec.CommandContext(ctx, tb, socketArgs(args)...).Run()
 }
 
 // ── TMUX — the agents' surface, native (the system's own eyes, no claude-deck) ──
-type tmuxPaneRec struct{ ID, Loc, Cmd, Title string }
+// ID is the pane as this witness KNOWS it: bare "%N" on a one-socket install,
+// "<socket>/%N" when the witness probes several servers; Socket is that server's
+// name ("" = the inherited default).
+type tmuxPaneRec struct{ ID, Loc, Cmd, Title, Socket string }
 
 // Replaceable in tests: changing HOME alone does not isolate a live tmux server.
 var tmuxBin = findTmuxBin
@@ -50,46 +57,36 @@ func findTmuxBin() string {
 	return ""
 }
 
-// tmuxPanes enumerates every pane on the local tmux server. Empty (not error)
-// when tmux is absent or no server runs — the seat simply doesn't appear.
+// tmuxPanes enumerates every pane on every tmux server this witness probes
+// (tmuxSocks). Empty (not error) when tmux is absent or no server runs — the
+// seat simply doesn't appear. Ids are qualified by socket on a multi-socket hub.
 func tmuxPanes() []tmuxPaneRec {
 	tb := tmuxBin()
 	if tb == "" {
 		return nil
 	}
-	out, err := tmuxOut(tb, "list-panes", "-a", "-F", "#{pane_id}|#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_title}")
-	if err != nil {
-		return nil
-	}
 	var panes []tmuxPaneRec
-	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	tmuxEachSocket(tb, []string{"list-panes", "-a", "-F", "#{pane_id}|#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_title}"}, func(s tmuxSock, ln string) {
 		f := strings.SplitN(ln, "|", 4)
 		if len(f) == 4 && strings.HasPrefix(f[0], "%") {
-			panes = append(panes, tmuxPaneRec{ID: f[0], Loc: f[1], Cmd: f[2], Title: f[3]})
+			panes = append(panes, tmuxPaneRec{ID: qualifyPane(s, f[0]), Loc: f[1], Cmd: f[2], Title: f[3], Socket: s.Name})
 		}
-	}
+	})
 	return panes
 }
 
 // handleTmuxPane returns a pane's visible text (capture-pane) — the tmux seat's
 // "frame". GET /tmuxpane?pane=%25N (a %id). Afferent-only: reading never focuses.
 func (c *collector) handleTmuxPane(w http.ResponseWriter, r *http.Request) {
-	pane := r.URL.Query().Get("pane")
-	ok := strings.HasPrefix(pane, "%") && len(pane) > 1
-	for _, ch := range pane[1:] {
-		if ch < '0' || ch > '9' {
-			ok = false
-			break
-		}
-	}
+	pane := canonPane(r.URL.Query().Get("pane")) // "%N" or "<socket>/%N"
 	tb := tmuxBin()
-	if !ok || tb == "" {
+	if !isSocketPaneID(pane) || tb == "" {
 		http.Error(w, `{"error":"bad pane id"}`, http.StatusBadRequest)
 		return
 	}
 	// -S -3000 captures scrollback, not just the visible screen — the pane's
 	// FULL recent history (the card was showing only the visible slice before).
-	out, err := exec.Command(tb, "capture-pane", "-p", "-S", "-3000", "-t", pane).Output()
+	out, err := tmuxOut(tb, "capture-pane", "-p", "-S", "-3000", "-t", pane)
 	if err != nil {
 		http.Error(w, `{"error":"capture failed"}`, http.StatusBadGateway)
 		return
@@ -131,7 +128,7 @@ func binOr(name string, abs ...string) string {
 // pane's root is a shell; claude is a descendant — so we walk two levels of
 // children and take the earliest claude/node start. Empty when no Claude runs.
 func paneClaudeStart(tb, pane string) (time.Time, bool) {
-	ppb, err := exec.Command(tb, "display-message", "-p", "-t", pane, "#{pane_pid}").Output()
+	ppb, err := tmuxOut(tb, "display-message", "-p", "-t", pane, "#{pane_pid}")
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -202,7 +199,7 @@ func normAlnum(s string) string {
 // (birthtime breaks when a session is resumed; the process hides its sessionId).
 // Returns "" if nothing matches (fresh pane, or output too short to fingerprint).
 func paneJsonlByContent(tb, pane, projDir string) string {
-	cap, err := exec.Command(tb, "capture-pane", "-p", "-S", "-200", "-t", pane).Output()
+	cap, err := tmuxOut(tb, "capture-pane", "-p", "-S", "-200", "-t", pane)
 	if err != nil {
 		return ""
 	}
@@ -282,7 +279,7 @@ func paneTranscript(tb, pane string) (string, time.Time) {
 			}
 		}
 	}
-	cwdb, err := exec.Command(tb, "display-message", "-p", "-t", pane, "#{pane_current_path}").Output()
+	cwdb, err := tmuxOut(tb, "display-message", "-p", "-t", pane, "#{pane_current_path}")
 	if err != nil {
 		return "", time.Time{}
 	}
@@ -542,6 +539,18 @@ func foldLabel(label string) string {
 func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodPost {
+		// LOCAL PROCESS ONLY (higgs #11157): the uuid is PUBLIC (this same GET lists
+		// it), so "knows the uuid of a live pane" proves nothing — the proof of
+		// presence is being a local process. An off-box caller, or a browser page
+		// (it carries an Origin / a Fetch-Metadata mode), may neither declare,
+		// rename, repoint aliases nor mint a seat key: refused before the body is
+		// read. The seat rail (panes_rails.go seatProven) is exactly as strong as
+		// this door.
+		if !localProcessCaller(r) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:local-only", "why": "POST /identity (declare, rename, mint a seat key) is for a local process on loopback — the uuid is public, presence is the proof"})
+			return
+		}
 		var p struct {
 			UUID      string   `json:"uuid"`
 			Name      string   `json:"name"`
@@ -555,7 +564,8 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p.Pane != "" {
-			if !isPaneID(p.Pane) || paneUUIDMap()[p.Pane] != p.UUID {
+			p.Pane = canonPane(p.Pane) // "%N" (the default server's) or "<socket>/%N"
+			if !isSocketPaneID(p.Pane) || paneUUIDMap()[p.Pane] != p.UUID {
 				http.Error(w, `{"error":"pane does not hold that live session uuid"}`, http.StatusConflict)
 				return
 			}
@@ -590,17 +600,9 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		Aliases []string `json:"aliases,omitempty"`
 		At      string   `json:"declared_at,omitempty"`
 		Account string   `json:"account,omitempty"` // the seat's CLAUDE_CONFIG_DIR, read from its process env (identity_account.go): twins of one uuid differ here
+		Socket  string   `json:"socket,omitempty"`  // tmux_sockets.go: the server the seat lives on — with Account and UUID, the identity that tells twins apart
 	}
-	pidOf := map[string]string{}
-	if tb := tmuxBin(); tb != "" {
-		if out, err := tmuxOut(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}"); err == nil {
-			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if id, pid, ok := strings.Cut(ln, "|"); ok {
-					pidOf[id] = pid
-				}
-			}
-		}
-	}
+	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes, ids qualified like tmuxPanes()
 	uu := paneUUIDs()
 	seenUUID := map[string]bool{}
 	out := []row{}
@@ -632,7 +634,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		if uuid != "" { // only a mind's seat carries an account; shells and pilots do not
 			acct = accounts[seatPid(p.ID)]
 		}
-		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct})
+		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct, Socket: p.Socket})
 	}
 	declMu.Lock()
 	for u, d := range declared {

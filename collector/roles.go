@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -36,10 +35,10 @@ func paneForUUID(uuid string) string {
 		return ""
 	}
 	uu := paneUUIDs()
-	po, _ := exec.Command(tmuxBin(), "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}").Output()
-	for _, line := range strings.Split(string(po), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && uu[f[1]] == uuid {
-			return f[0]
+	pids := tmuxPanePids(tmuxBin()) // every server this witness probes; listing order decides a twin tie
+	for _, p := range tmuxPanes() {
+		if uu[pids[p.ID]] == uuid {
+			return p.ID
 		}
 	}
 	return ""
@@ -53,8 +52,10 @@ func resolveAssignee(a string) string {
 	switch {
 	case a == "":
 		return ""
+	case isSocketPaneID(a):
+		return canonPane(a) // already a pane id: "%N" or "<socket>/%N" (tmux_sockets.go), one spelling
 	case strings.HasPrefix(a, "%"):
-		return a // already a pane id
+		return a // a pane-shaped label the registry does not know; paneAlive decides
 	case declaredUUID(a) != "":
 		return paneForUUID(declaredUUID(a)) // declared name/alias -> uuid -> live pane
 	case roleUUID(a) != "":

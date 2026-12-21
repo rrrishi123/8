@@ -1525,14 +1525,28 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	}
 	explicit := !req.All && len(req.Panes) > 0 // the operator named its panes
 	cmdOf := map[string]string{}               // one tmux read serves fan-out AND the rails
-	for _, p := range tmuxPanes() {
+	sockOf := map[string]string{}              // pane -> socket (tmux_sockets.go), the socket rail's field
+	live := tmuxPanes()
+	for _, p := range live {
 		cmdOf[p.ID] = p.Cmd
+		sockOf[p.ID] = p.Socket
+	}
+	// RAILS (#10559/#10561, panes_rails.go): self, pilots and bare shells are
+	// never driven — not even when listed; fan-out reaches only opted-in minds
+	// when a registry exists. Denied targets are REPORTED with why, not dropped.
+	// Remote targets are railed by the peer's own /panes/send against its tmux.
+	actor := actorOf(r, "")
+	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
+	if multiSocket() { // rail:foreign-socket — the caller's PROVEN seat names its server (seatProven, panes_rails.go)
+		rc.sockOf = sockOf
+		rc.callerSock = callerSockFor(r, "", rc.self)
 	}
 	targets := req.Panes
 	if !explicit { // unspecified == the whole live mind choir (rails prune it below)
 		targets = nil
-		for _, p := range tmuxPanes() {
-			if harnessKind(p.Cmd) != "" {
+		for _, p := range live {
+			// fan-out never crosses a tmux server: only the caller's own (one server = all)
+			if harnessKind(p.Cmd) != "" && (rc.sockOf == nil || p.Socket == rc.callerSock) {
 				targets = append(targets, p.ID)
 			}
 		}
@@ -1543,10 +1557,17 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	// misclassified, so the existing local path is byte-identical. The hub can't PUSH
 	// to a NAT'd peer, so a remote send is QUEUED on the relay — the peer pulls it on
 	// its next beat and runs /panes/send against its OWN loopback (see relay.go).
+	// A SOCKET-qualified target ("fedB/%N", tmux_sockets.go) is LOCAL to this
+	// witness — one binary, N servers — and is resolved before any peer lookup;
+	// the rails then decide whether this caller may cross to that server.
 	localHost := firstNonEmpty(os.Getenv("PEER_HOST"), "local")
 	var local []string
 	remote := map[string][]string{} // peer host -> peer-local pane ids
 	for _, t := range targets {
+		if _, _, ours := paneSocket(t); ours { // "%N" or "<socket>/%N": a server of this witness
+			local = append(local, canonPane(t))
+			continue
+		}
 		host, pane, qualified := splitPaneHost(t)
 		if qualified && host != localHost {
 			peerMu.Lock()
@@ -1558,22 +1579,19 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if qualified && host == localHost { // "local/%N" → drive it here
-			local = append(local, pane)
+			local = append(local, canonPane(pane))
 		} else {
 			local = append(local, t)
 		}
 	}
-	// RAILS (#10559/#10561, panes_rails.go): self, pilots and bare shells are
-	// never driven — not even when listed; fan-out reaches only opted-in minds
-	// when a registry exists. Denied targets are REPORTED with why, not dropped.
-	// Remote targets are railed by the peer's own /panes/send against its tmux.
-	actor := actorOf(r, "")
-	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
 	// R2 (#10755): a named actor that is not a mind of THIS hub drives nothing here.
 	// An UNDECLARED caller is allowed only from loopback (the cockpit / the operator
-	// at the keyboard); from the LAN it is foreign.
+	// at the keyboard); from the LAN it is foreign. (A loopback request from a web
+	// page — a foreign browser Origin — is refused before any handler by the
+	// origin-rail middleware, higgs #11100 / repos-0b #11108.)
 	if actor == "" {
 		rc.foreign = !isLoopbackAddr(r.RemoteAddr)
+		rc.loopback = !rc.foreign
 	} else {
 		livePanes := map[string]bool{}
 		for p := range cmdOf {
@@ -1631,6 +1649,10 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	reply := map[string]any{"sent": n, "total": len(local), "denied": len(denied), "targets": out, "queued": queued}
 	if note != "" {
 		reply["note"] = note
+	}
+	if multiSocket() { // the server a bare "%N" was taken to mean, stated
+		reply["socket"] = rc.callerSock
+		reply["sockets"] = socketNames()
 	}
 	json.NewEncoder(w).Encode(reply)
 }
@@ -2452,12 +2474,14 @@ func (c *collector) seatWatchLoop() {
 		// scroll-off. A capture hash is the honest "did this pane change" signal —
 		// one cheap capture per pane in ONE place beats every client polling.)
 		if tb := tmuxBin(); tb != "" {
-			if out, err := exec.Command(tb, "list-panes", "-a", "-F", "#{pane_id}").Output(); err == nil {
-				for _, pane := range strings.Fields(string(out)) {
+			// every server this witness probes (tmux_sockets.go); ids as tmuxPanes() spells them
+			tmuxEachSocket(tb, []string{"list-panes", "-a", "-F", "#{pane_id}"}, func(s tmuxSock, ln string) {
+				for _, pane := range strings.Fields(ln) {
 					if !strings.HasPrefix(pane, "%") {
 						continue
 					}
-					capd, e := exec.Command(tb, "capture-pane", "-p", "-t", pane).Output()
+					pane = qualifyPane(s, pane)
+					capd, e := tmuxOut(tb, "capture-pane", "-p", "-t", pane)
 					if e != nil {
 						continue
 					}
@@ -2467,7 +2491,7 @@ func (c *collector) seatWatchLoop() {
 					}
 					lastTmux[pane] = h
 				}
-			}
+			})
 		}
 		// nvim: changedtick per buffer — bumps on every edit, cheap to read
 		if sock := nvimSock(); sock != "" {
@@ -2740,13 +2764,18 @@ func (c *collector) syncDB() (map[string]int, error) {
 	// doubles as restore-8.sh's source, and last-good must survive a dead tmux.
 	// role now carries the CANONICAL name (it wrongly held the tmux title).
 	if tb := tmuxBin(); tb != "" {
-		pout, _ := exec.Command(tb, "list-panes", "-a", "-F", "#{session_name}|#{window_index}|#{pane_index}|#{pane_id}|#{pane_pid}|#{pane_current_path}|#{pane_current_command}|#{pane_title}").Output()
+		// every server this witness probes (tmux_sockets.go): pane_id (the PRIMARY
+		// KEY) and the session name are qualified by socket on a multi-socket hub,
+		// since "%3" and "main" exist on every server.
 		var plines []string
-		for _, ln := range strings.Split(strings.TrimSpace(string(pout)), "\n") {
-			if strings.TrimSpace(ln) != "" {
-				plines = append(plines, ln)
+		tmuxEachSocket(tb, []string{"list-panes", "-a", "-F", "#{session_name}|#{window_index}|#{pane_index}|#{pane_id}|#{pane_pid}|#{pane_current_path}|#{pane_current_command}|#{pane_title}"}, func(s tmuxSock, ln string) {
+			f := strings.SplitN(ln, "|", 8)
+			if len(f) != 8 {
+				return
 			}
-		}
+			f[0], f[3] = qualifyPane(s, f[0]), qualifyPane(s, f[3])
+			plines = append(plines, strings.Join(f, "|"))
+		})
 		if len(plines) > 0 {
 			// pane_id is UNIQUE so it can be a FOREIGN KEY target; spawned_by is a
 			// self-reference (which pane spawned this one) — both make the pane-hub
@@ -2772,16 +2801,15 @@ func (c *collector) syncDB() (map[string]int, error) {
 					sqlQ(f[0]), f[1], f[2], sqlQ(f[3]), sqlQ(uuid), sqlQ(f[5]), sqlQ(f[7]), sqlQ(f[7]), sqlQ(name), sqlQ(f[6]), sqlQ(pnow), sqlQ(name), sqlQ(jsonl), sqlQ(spawnedBy)))
 				counts["panes"]++
 			}
-			wout, _ := exec.Command(tb, "list-windows", "-a", "-F", "#{session_name}|#{window_index}|#{window_name}|#{window_layout}").Output()
 			b.WriteString(`DROP TABLE IF EXISTS windows; CREATE TABLE windows(session TEXT, win INTEGER, name TEXT, layout TEXT, updated_at TEXT, PRIMARY KEY(session,win));` + "\n")
-			for _, ln := range strings.Split(strings.TrimSpace(string(wout)), "\n") {
+			tmuxEachSocket(tb, []string{"list-windows", "-a", "-F", "#{session_name}|#{window_index}|#{window_name}|#{window_layout}"}, func(s tmuxSock, ln string) {
 				f := strings.SplitN(ln, "|", 4)
-				if len(f) != 4 || strings.TrimSpace(ln) == "" {
-					continue
+				if len(f) != 4 {
+					return
 				}
-				b.WriteString(fmt.Sprintf("INSERT INTO windows VALUES(%s,%s,%s,%s,%s);\n", sqlQ(f[0]), f[1], sqlQ(f[2]), sqlQ(f[3]), sqlQ(pnow)))
+				b.WriteString(fmt.Sprintf("INSERT INTO windows VALUES(%s,%s,%s,%s,%s);\n", sqlQ(qualifyPane(s, f[0])), f[1], sqlQ(f[2]), sqlQ(f[3]), sqlQ(pnow)))
 				counts["windows"]++
-			}
+			})
 		}
 	}
 
@@ -2835,8 +2863,8 @@ func (c *collector) syncDB() (map[string]int, error) {
 			for _, it := range items {
 				canon := foldLabel(it.By)
 				origin := "" // #pane-hub: author label -> uuid -> LIVE pane (allocation is sibling-scoped, not dumb)
-				if isPaneID(it.By) {
-					origin = it.By // the author label IS a pane id — it is the origin pane, no declaration needed
+				if isSocketPaneID(it.By) {
+					origin = canonPane(it.By) // the author label IS a pane id — it is the origin pane, no declaration needed
 				} else if u := declaredUUID(it.By); u != "" {
 					origin = paneForUUID(u)
 				} else if u := roleUUID(strings.TrimPrefix(it.By, "validator-")); u != "" {
@@ -4054,7 +4082,11 @@ func (c *collector) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if lc {
 		corrupt = lcReason
 	}
-	json.NewEncoder(w).Encode(map[string]any{"alive": true, "sessions": ids, "build": buildSHA, "ledger_corrupt": corrupt})
+	health := map[string]any{"alive": true, "sessions": ids, "build": buildSHA, "ledger_corrupt": corrupt}
+	if multiSocket() { // tmux_sockets.go: the servers this one witness probes
+		health["sockets"] = socketNames()
+	}
+	json.NewEncoder(w).Encode(health)
 }
 
 // handleType types a string into the focused element of a context via REAL
@@ -5114,6 +5146,7 @@ func main() {
 	// seamless instead of a blip. (The audit's closest-to-broken finding.)
 	// originRail sits INSIDE the witness: a foreign page's write is a witnessed
 	// act that is then refused with its rail named — seen, not hidden.
+	hubAuthOn = *token != ""                                                              // panes_rails.go offBoxKeyboard: with a token, auth() below has proven every off-box caller
 	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, mux)))) // #616: receipts on everything
 	var ln net.Listener
 	var lerr error

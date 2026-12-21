@@ -78,16 +78,10 @@ var paneUUIDMap = func() map[string]string {
 	if tb == "" {
 		return out
 	}
-	o, err := tmuxOut(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}")
-	if err != nil {
-		return out
-	}
 	uu := paneUUIDs()
-	for _, ln := range strings.Split(strings.TrimSpace(string(o)), "\n") {
-		if id, pid, ok := strings.Cut(ln, "|"); ok {
-			if u := uu[pid]; u != "" {
-				out[id] = u
-			}
+	for id, pid := range tmuxPanePids(tb) { // every server this witness probes; ids as tmuxPanes() spells them
+		if u := uu[pid]; u != "" {
+			out[id] = u
 		}
 	}
 	return out
@@ -97,7 +91,8 @@ var paneUUIDMap = func() map[string]string {
 // (durable across re-mints); pane as the fallback key when no uuid is known.
 func inboxKeys(assignee string) (uuid, pane string) {
 	pane = resolveAssignee(assignee)
-	if pane != "" && isPaneID(pane) {
+	if pane != "" && isSocketPaneID(pane) {
+		pane = canonPane(pane) // a bare "%N" on a multi-socket witness is the default server's
 		uuid = paneUUIDMap()[pane]
 	}
 	if uuid == "" {
@@ -123,6 +118,7 @@ func keyFor(uuid, pane string) string {
 // (Claude Code's working indicator; the self-prompt.sh heuristic). A working
 // mind is never touched.
 func paneIdle(pane string) bool {
+	pane = canonPane(pane) // one spelling per pane (tmux_sockets.go)
 	if !paneAlive(pane) {
 		return false
 	}

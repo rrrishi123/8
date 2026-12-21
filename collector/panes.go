@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"strings"
 	"time"
 )
 
@@ -84,6 +82,7 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 		CtxAt     string `json:"context_at,omitempty"`
 		Inspector string `json:"inspector,omitempty"`
 		Harness   string `json:"harness,omitempty"`
+		Socket    string `json:"socket,omitempty"` // tmux_sockets.go: the server this pane lives on (multi-socket witness)
 	}
 	c.pmu.Lock()
 	seen := make(map[string]string, len(c.panesSeen))
@@ -93,16 +92,7 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 	c.pmu.Unlock()
 	// pane -> pid -> claude uuid (one tmux call + one ps scan); names are
 	// self-declared (#437), jsonl discovered by search — nothing inscribed.
-	pidOf := map[string]string{}
-	if tb := tmuxBin(); tb != "" {
-		if out, err := exec.Command(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}").Output(); err == nil {
-			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if id, pid, ok := strings.Cut(ln, "|"); ok {
-					pidOf[id] = pid
-				}
-			}
-		}
-	}
+	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes (tmux_sockets.go)
 	uu := paneUUIDs()
 	out := []paneView{}
 	for _, p := range tmuxPanes() {
@@ -113,8 +103,12 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 		t := tuiOf(p.ID)
 		pf := procOf(p.ID)
 		out = append(out, paneView{p.ID, p.Loc, p.Cmd, p.Title, seen[p.ID], name, uuid, jsonl, t.State, t.SameForS, t.Resets, t.ProbedAt,
-			pf.Pid, pf.RSSMB, pf.CtxTokens, pf.CtxAt, pf.Inspector, harness})
+			pf.Pid, pf.RSSMB, pf.CtxTokens, pf.CtxAt, pf.Inspector, harness, p.Socket})
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"panes": out, "n": len(out), "boot": currentBoot()})
+	reply := map[string]any{"panes": out, "n": len(out), "boot": currentBoot()}
+	if multiSocket() {
+		reply["sockets"] = socketNames() // ids above are "<socket>/%N"; a bare "%N" means the first one
+	}
+	_ = json.NewEncoder(w).Encode(reply)
 }

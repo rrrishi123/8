@@ -57,19 +57,12 @@ func probeProcs(now time.Time) {
 	if tb == "" {
 		return
 	}
-	out, err := tmuxOut(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}|#{pane_current_command}")
-	if err != nil {
-		return
-	}
+	pids := tmuxPanePids(tb) // every server this witness probes (tmux_sockets.go)
 	uu := paneUUIDs()
 	fresh := map[string]procFacts{}
-	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.Split(ln, "|")
-		if len(f) != 3 {
-			continue
-		}
-		pane, ppid, cmd := f[0], f[1], f[2]
-		if harnessKind(cmd) == "" {
+	for _, p := range tmuxPanes() {
+		pane, ppid, cmd := p.ID, pids[p.ID], p.Cmd
+		if ppid == "" || harnessKind(cmd) == "" {
 			continue
 		}
 		pf := procFacts{ProbedAt: now.UTC().Format(time.RFC3339)}
