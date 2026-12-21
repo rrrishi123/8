@@ -1579,6 +1579,33 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 		}
 		items = f
 	}
+	// CURSORS (frugal cockpit, ring #11347-#11357): the feed must never HOLD the
+	// ledger, only reach it. ?since=<id> keeps items with id > since (the 5s delta
+	// after the last id a client saw); ?before=<id> keeps items with id < before
+	// (the page behind the oldest item shown, combined with limit=-N for the
+	// newest N of that page). Both compose with status/by/epoch/fields/limit and
+	// are applied BEFORE `total`, so total = what the cursor window matched. An
+	// unparsable or non-positive cursor is ignored, never an error: the old
+	// callers' bare GET keeps its shape. Previously both were silently ignored and
+	// a 7MB ledger came back for every refresh (#11355).
+	if s, err := strconv.ParseInt(q.Get("since"), 10, 64); err == nil && s > 0 {
+		f := items[:0:0]
+		for _, it := range items {
+			if it.ID > s {
+				f = append(f, it)
+			}
+		}
+		items = f
+	}
+	if b, err := strconv.ParseInt(q.Get("before"), 10, 64); err == nil && b > 0 {
+		f := items[:0:0]
+		for _, it := range items {
+			if it.ID < b {
+				f = append(f, it)
+			}
+		}
+		items = f
+	}
 	total := len(items) // #324b: matched-count BEFORE limit — callers can see what the cut hid
 	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n != 0 {
 		if n > 0 && n < len(items) { // first N (oldest-first, the original form)

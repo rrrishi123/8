@@ -322,3 +322,71 @@ func TestTmuxSendIsPostOnly(t *testing.T) {
 		t.Fatalf("GET /tmuxsend -> %d, want 405", rec.Code)
 	}
 }
+
+// rail:off-box-read (repos-0b #11344, higgs #11341): on a tokenless hub a caller
+// off loopback may read the PUBLIC set and nothing else; loopback reads, writes,
+// preflights and a tokened hub are untouched. Off-box is simulated by RemoteAddr
+// (httptest.NewRequest defaults to a loopback-less fixed address, so it is set
+// explicitly both ways).
+func TestReadRailOffBoxNoToken(t *testing.T) {
+	oldAuth := hubAuthOn
+	t.Cleanup(func() { hubAuthOn = oldAuth })
+	hit := 0
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit++; w.WriteHeader(200) })
+	h := readRail(inner)
+	do := func(method, path, remote string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const off, on = "100.64.0.9:51515", "127.0.0.1:51515"
+
+	hubAuthOn = false
+	// the hole: an off-box curl of a pane screen — refused before the handler, rail named
+	if rec := do("GET", "/tmuxpane?pane=%25999999", off); rec.Code != 403 || hit != 0 || !strings.Contains(rec.Body.String(), "rail:off-box-read") {
+		t.Fatalf("off-box GET /tmuxpane: code %d hit %d body %s", rec.Code, hit, rec.Body)
+	}
+	for _, p := range []string{"/work", "/social", "/identity", "/panes", "/db", "/manifest", "/feed", "/stream", "/tmuxsummary", "/attention"} {
+		if rec := do("GET", p, off); rec.Code != 403 || hit != 0 {
+			t.Fatalf("off-box GET %s: code %d hit %d", p, rec.Code, hit)
+		}
+	}
+	if rec := do("HEAD", "/work", off); rec.Code != 403 || hit != 0 {
+		t.Fatalf("off-box HEAD is a read too: code %d hit %d", rec.Code, hit)
+	}
+	// the public set stays readable from anywhere (peers' probes, fleet.html)
+	for _, p := range []string{"/health", "/ready", "/budget", "/nodes", "/hostres", "/container", "/peers"} {
+		before := hit
+		if rec := do("GET", p, off); rec.Code != 200 || hit != before+1 {
+			t.Fatalf("off-box GET %s (public): code %d hit %d", p, rec.Code, hit)
+		}
+	}
+	// not reads: a preflight and a write pass here (the actor rails judge the write downstream)
+	before := hit
+	if rec := do("OPTIONS", "/work", off); rec.Code != 200 || hit != before+1 {
+		t.Fatalf("off-box OPTIONS: code %d hit %d", rec.Code, hit)
+	}
+	if rec := do("POST", "/work", off); rec.Code != 200 || hit != before+2 {
+		t.Fatalf("off-box POST: code %d hit %d", rec.Code, hit)
+	}
+	// loopback reads anything, as today (the cockpit, the wire, a mind's curl)
+	before = hit
+	if rec := do("GET", "/tmuxpane?pane=%25999999", on); rec.Code != 200 || hit != before+1 {
+		t.Fatalf("loopback GET /tmuxpane: code %d hit %d", rec.Code, hit)
+	}
+	if rec := do("GET", "/work", "[::1]:4242"); rec.Code != 200 || hit != before+2 {
+		t.Fatalf("IPv6 loopback GET /work: code %d hit %d", rec.Code, hit)
+	}
+	// an unparsable remote is a stranger shape, not loopback
+	if rec := do("GET", "/work", ""); rec.Code != 403 || hit != before+2 {
+		t.Fatalf("blank RemoteAddr must not pass as loopback: code %d hit %d", rec.Code, hit)
+	}
+	// a tokened hub: auth() already judged the caller; the read rail stands down
+	hubAuthOn = true
+	before = hit
+	if rec := do("GET", "/tmuxpane?pane=%25999999", off); rec.Code != 200 || hit != before+1 {
+		t.Fatalf("tokened hub off-box GET: code %d hit %d", rec.Code, hit)
+	}
+}

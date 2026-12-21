@@ -130,7 +130,54 @@ func crossSite(site string) bool {
 // cross-site request; a non-fetch browser request (image/navigation shapes,
 // which carry no Origin). Mounted inside witnessEvery so the refusal is a
 // witnessed act like every other call. Reads outside the action list pass
-// here; cors() decides what a foreign page may READ of them.
+// here; cors() decides what a foreign page may READ of them, and readRail
+// (below) what a caller OFF THE BOX may read of them on a tokenless hub.
+// offBoxRead — rail:off-box-read (repos-0b #11344, higgs #11341): the READ
+// complement of the origin rail. originRail judges BROWSERS by Origin and Fetch
+// Metadata and leaves reads to cors(), which a curl on the tailnet ignores; the
+// actor rails (R2, offBoxKeyboard) judge WRITES. So on a hub WITHOUT a token an
+// off-box non-browser GET of /tmuxpane, /tmuxsummary, /attention, /work,
+// /social, /identity, /panes, /db, /manifest, /feed or /stream returned the
+// content — pane screens leaving the box, their confidentiality resting on a
+// token the live hub does not set (measured 19:12Z, #11341). The rule mirrors
+// offBoxKeyboard: no token + not loopback + a read of a non-public path. With a
+// token, auth() already refused the stranger and a caller that reached here has
+// proven itself. publicReadPaths (liveness, budget, nodes, host resources,
+// containers, peers) stay readable from anywhere, so peers' /health probes and
+// fleet.html keep working. A hub's /via forwards the CALLER's token to the peer
+// (via.go), so cross-host pane viewing survives exactly when the viewed hub is
+// tokened — and is loopback-only when it is not. OPTIONS (preflight) and writes
+// are not reads and pass here. PURE over the request and the token flag.
+func offBoxRead(r *http.Request) bool {
+	if hubAuthOn || isLoopbackAddr(r.RemoteAddr) {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	return !publicReadPaths[r.URL.Path]
+}
+
+// readRail — middleware: an off-box read of a non-public path on a tokenless
+// hub is refused 403 {"error":"rail:off-box-read"} before any handler runs.
+// Mounted inside originRail (so inside witnessEvery): the refusal is a
+// witnessed act like every other call.
+func readRail(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if offBoxRead(r) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "rail:off-box-read",
+				"why":   "this hub runs without a token: reads other than the public set (/health /ready /budget /nodes /hostres /container /peers) are loopback-only (set -token / EIGHT_TOKEN to read them from another host)",
+				"path":  r.URL.Path,
+			})
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
 func originRail(cockpit map[string]bool, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		guarded := writeMethod(r.Method) || actionPaths[r.URL.Path]

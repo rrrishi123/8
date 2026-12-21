@@ -84,12 +84,12 @@ func tmuxPanes() []tmuxPaneRec {
 	// pid listing (tmuxPanePids, ids qualified the same way), fetched ONLY when a
 	// launcher is present — the common case pays nothing extra.
 	for i := range panes {
-		if !harnessLauncher(panes[i].Cmd) {
+		if !harnessLauncher(panes[i].Cmd) && !harnessAmbiguous(panes[i].Cmd) {
 			continue
 		}
 		pids := tmuxPanePids(tb)
 		for j := range panes {
-			if harnessLauncher(panes[j].Cmd) {
+			if harnessLauncher(panes[j].Cmd) || harnessAmbiguous(panes[j].Cmd) { // node: Claude Code or Gemini (#11368)
 				if c := resolveLauncherCmd(panes[j].Cmd, launcherChildComms(pids[panes[j].ID])); c != panes[j].Cmd {
 					panes[j].Launcher, panes[j].Cmd = panes[j].Cmd, c
 				}
