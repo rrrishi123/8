@@ -140,6 +140,10 @@ func TestRelayExecute_NeverForwardsTheName(t *testing.T) {
 // The peer's own identity rail never admits a relay label, with or without a
 // peer-local pane or mind name appended — admission is relayCallerAllowed only.
 func TestRelayLabel_IsForeignToHubActor(t *testing.T) {
+	// One socket: hubActor judges a bare "%3" against a bare live map, as this
+	// test intends. On a multi-socket registry (#98) a bare id canonises to
+	// "<first>/%3" — a fixture assumption, pinned here as every bare-id test is.
+	withSockets(t, []tmuxSock{{}})
 	resolve := func(label string) string {
 		if label == "mind-a" {
 			return "00000000-0000-4000-8000-000000000001"
