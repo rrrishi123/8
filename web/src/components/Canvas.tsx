@@ -96,14 +96,17 @@ export function Canvas({ session, focusKey }: { session: string | null; focusKey
   // usedJSHeapSize, ~1/3 of RSS). Each carries its own threshold so the adaptive
   // aperture engages on BOTH engines, not just Firefox. 'none' = no signal yet.
   const [memKind, setMemKind] = useState<'rss' | 'heap' | 'footprint' | 'none'>('none');
-  // RAM GUARD (#11349/#11351, lib/guard.ts): the budgeted level — 0 ok · 1 lean ·
-  // 2 shed · 3 over — from the heaviest renderer's footprint vs the budget. When
-  // the guard KNOWS, it decides the aperture: lean freezes the periphery and halves
-  // LOD, shed/over drop the hero to 1fps. What is shed is HELD BYTES (frames,
-  // pixels); every card stays mounted, titled and reachable (invariant 0). When
-  // the guard is UNKNOWN the older parentMem thresholds below still apply.
+  // RAM GUARD (#11349/#11351, lib/guard.ts, two signals after #11382): the SEAT
+  // level — 0 ok · 1 lean · 2 shed · 3 over — from the heaviest renderer's
+  // footprint vs the SEAT budget (default 1500MB = the old ceiling below, so
+  // today's gate is the top step). The seat's weather is the right key for the
+  // aperture: the frames we stream are what loads the seat. When the guard
+  // KNOWS, it decides: lean freezes the periphery and halves LOD, shed/over drop
+  // the hero to 1fps. What is shed is HELD BYTES (frames, pixels); every card
+  // stays mounted, titled and reachable (invariant 0). When the guard is UNKNOWN
+  // the older parentMem thresholds below still apply.
   const guard = useGuard();
-  const gLvl = guard.known ? guard.level : -1;
+  const gLvl = guard.seatKnown ? guard.seatLevel : -1;
   const lodDiv = gLvl >= 1 ? 2 : 1; // lean and above: ask for half the pixels
   // the three attention layers, painted on the cards: where YOU are (human_here),
   // which agent drives each tab (controlled_by), and where 8 points (the hero).

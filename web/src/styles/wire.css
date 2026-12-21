@@ -563,12 +563,15 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--
 .ram-tile { display: inline-flex; align-items: center; gap: 4px; background: #0d1326; border: 1px solid #2b3a6b; color: #c5cbe3; font-size: 9px; padding: 1px 6px; border-radius: 8px; cursor: pointer; font-family: inherit; }
 .ram-tile .ram-dot { font-size: 8px; }
 .ram-tile .ram-lvl { opacity: .75; }
-.ram-unknown .ram-dot { color: #6a7280; }
-.ram-ok .ram-dot { color: #69db7c; }
-.ram-lean .ram-dot { color: #ffd43b; }
-.ram-shed .ram-dot { color: #ffa94d; }
-.ram-over { border-color: #ff6b6b; }
-.ram-over .ram-dot { color: #ff6b6b; }
+/* each dot carries its own level (seat · self); the tile border carries the worse of the two */
+.ram-dot.ram-unknown { color: #6a7280; }
+.ram-dot.ram-ok { color: #69db7c; }
+.ram-dot.ram-lean { color: #ffd43b; }
+.ram-dot.ram-shed { color: #ffa94d; }
+.ram-dot.ram-over { color: #ff6b6b; }
+.ram-tile.ram-lean { border-color: #7a6a1f; }
+.ram-tile.ram-shed { border-color: #8a5a2a; }
+.ram-tile.ram-over { border-color: #ff6b6b; }
 
 /* ── pane cockpit (#641) ── */
 .pane-cockpit { display: flex; flex-direction: column; gap: 6px; padding: 6px; font-size: 12px; }

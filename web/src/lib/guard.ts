@@ -1,54 +1,83 @@
-// guard — the cockpit's RAM BUDGET and the LEVEL it sits at (#11349 guardrails,
-// #11351 invariant 0, #11334 self-observation).
+// guard — the cockpit's RAM BUDGETS and the LEVELS it sits at (#11349
+// guardrails, #11351 invariant 0, #11334 self-observation; two-signal shape
+// after repos-0b #11382).
 //
-// The number: GET /rss heaviest_footprint_mb — phys_footprint of the heaviest
-// Chrome renderer, the figure Chrome's own Task Manager shows and the one a
-// human reads as "3 GB". The cockpit's usedJSHeapSize is blind to decoded
-// bitmaps, GPU textures and compositor layers (Canvas.tsx measured ~200MB heap
-// while the tab sat at 2.8GB), so the heap is never the gauge here. When /rss is
-// unavailable the guard says UNKNOWN — never green by default.
+// TWO SIGNALS, TWO LEVELS — because no per-tab footprint exists without a
+// tab→pid join CDP does not give:
 //
+//   SEAT  — GET /rss heaviest_footprint_mb: phys_footprint of the heaviest
+//           Chrome renderer in the four-system seat, the figure Chrome's own
+//           Task Manager shows. It is the seat's WEATHER, not this tab's weight
+//           (with zero cockpit tabs open it still reads hundreds of MB). It keys
+//           the CANVAS aperture (frame rate / LOD) against a SEAT budget whose
+//           default, 1500MB, is the ceiling the old gate used for the same
+//           number — so today's behaviour is the top step and 900/1200 are the
+//           graded steps below it. No ledger record: the hub owns that number.
+//
+//   SELF  — GET /tabcost, this cockpit's own row (matched by url host and its
+//           #c= self id): JS heap + DOM nodes from CDP Performance.getMetrics.
+//           Blind to decoded bitmaps and GPU textures, but it is THIS tab, and
+//           heap+nodes is exactly where the 7MB-ledger poller lived (#11353).
+//           Polled every 30s (/tabcost walks every tab over CDP, seconds per
+//           call) against a SELF budget (heap 200MB, nodes 80k). It keys the
+//           work-feed window and the tile's "self" reading; only SELF level
+//           transitions inscribe a ledger `record` (organwatch charter: silent
+//           baseline, mark on change only, per-direction min-gap).
+//
+// Each signal reads UNKNOWN until its probe answered — never green by default.
 // The level, pure (guardLevel): 0 ok (<60% of budget) · 1 lean (<80%) · 2 shed
-// (<100%) · 3 over (≥100%). Consumers shed HELD BYTES, never SHOWN THINGS:
-// frame rate, render scale, retained stills — everything stays reachable.
-//
-// Transitions are inscribed on the ledger as a `record` (born done, never
-// summoned as work — the organwatch charter: a visible mark on change only,
-// a silent baseline on the first reading, a per-direction min-gap so a budget
-// that flaps cannot flood the record).
+// (<100%) · 3 over (≥100%). Consumers shed HELD BYTES, never SHOWN THINGS.
 import { useEffect, useState } from 'react';
 
 const BASE = import.meta.env.VITE_COLLECTOR_URL || 'http://127.0.0.1:7070';
 
 export type GuardLevel = 0 | 1 | 2 | 3;
 export const LEVEL_NAME: Record<GuardLevel, string> = { 0: 'ok', 1: 'lean', 2: 'shed', 3: 'over' };
-export const DEFAULT_BUDGET_MB = 400;
-const BUDGET_KEY = 'ramBudgetMB';
-const POLL_SHOWN_MS = 4000;
-const POLL_HIDDEN_MS = 16000;
+export const DEFAULT_SEAT_BUDGET_MB = 1500; // the old canvas gate's footprint ceiling (Canvas.tsx, memKind 'footprint')
+export const DEFAULT_SELF_HEAP_MB = 200;
+export const DEFAULT_SELF_NODES = 80_000;
+const SEAT_BUDGET_KEY = 'seatBudgetMB';
+const SELF_HEAP_KEY = 'selfHeapBudgetMB';
+const SEAT_POLL_SHOWN_MS = 4000;
+const SEAT_POLL_HIDDEN_MS = 16000;
+const SELF_POLL_MS = 30000; // /tabcost is a CDP walk of every tab — keep it sparse
 export const MIN_GAP_MS = 60_000; // between two inscribed transitions
 
 export interface Renderer { pid: number; rss_mb?: number; footprint_mb?: number }
 export interface GuardView {
-  known: boolean;          // false until /rss answered with a footprint
-  footprintMB: number;     // heaviest renderer's phys_footprint (0 = unknown)
-  budgetMB: number;
-  level: GuardLevel;       // 0 when unknown — read `known` first
+  // SEAT (weather)
+  seatKnown: boolean;
+  seatMB: number;          // heaviest renderer's phys_footprint (0 = unknown)
+  seatBudgetMB: number;
+  seatLevel: GuardLevel;   // 0 when unknown — read seatKnown first
   renderers: Renderer[];
-  totalMB: number;         // all renderers' RSS summed (the seat's browser weight)
-  at: number;              // ms of the last reading (0 = never)
-  err: boolean;            // last probe failed
+  totalMB: number;         // all renderers' RSS summed
+  seatAt: number;
+  seatErr: boolean;
+  // SELF (this cockpit tab)
+  selfKnown: boolean;
+  selfHeapMB: number;      // JS heap of this tab (0 = unknown)
+  selfNodes: number;       // DOM nodes of this tab
+  selfHeapBudgetMB: number;
+  selfLevel: GuardLevel;   // max of heap level and nodes level
+  selfAt: number;
+  selfErr: boolean;
 }
 
-// guardLevel — PURE: footprint vs budget → level. Unknown footprint → 0 (callers
-// check `known`); a non-positive budget means "no budget" → 0.
-export function guardLevel(footprintMB: number, budgetMB: number): GuardLevel {
-  if (!(footprintMB > 0) || !(budgetMB > 0)) return 0;
-  const r = footprintMB / budgetMB;
+// guardLevel — PURE: value vs budget → level. Unknown value → 0 (callers check
+// the *Known flag); a non-positive budget means "no budget" → 0.
+export function guardLevel(value: number, budget: number): GuardLevel {
+  if (!(value > 0) || !(budget > 0)) return 0;
+  const r = value / budget;
   if (r < 0.6) return 0;
   if (r < 0.8) return 1;
   if (r < 1) return 2;
   return 3;
+}
+
+// selfLevelOf — PURE: the self level is the worse of heap-vs-budget and nodes-vs-budget.
+export function selfLevelOf(heapMB: number, nodes: number, heapBudgetMB: number, nodesBudget = DEFAULT_SELF_NODES): GuardLevel {
+  return Math.max(guardLevel(heapMB, heapBudgetMB), guardLevel(nodes, nodesBudget)) as GuardLevel;
 }
 
 // shouldInscribe — PURE: a transition is marked only when the level CHANGED and
@@ -59,70 +88,132 @@ export function shouldInscribe(prev: GuardLevel | null, next: GuardLevel, lastMa
   return now - lastMarkAt >= MIN_GAP_MS;
 }
 
-export function readBudgetMB(): number {
-  try {
-    const v = Number(localStorage.getItem(BUDGET_KEY));
-    return v > 0 ? v : DEFAULT_BUDGET_MB;
-  } catch { return DEFAULT_BUDGET_MB; }
+// isSelfTab — PURE: is this /tabcost row THIS cockpit? The row's url must carry our
+// host; when we carry a #c= self id it must carry the same one (two cockpit tabs on
+// one host are siblings, not us).
+export function isSelfTab(rowUrl: string, selfHost: string, selfId: string): boolean {
+  if (!rowUrl || !selfHost || !rowUrl.includes(selfHost)) return false;
+  if (!selfId) return true;
+  return rowUrl.includes(`c=${selfId}`);
 }
 
-export function setBudgetMB(mb: number): void {
-  try { localStorage.setItem(BUDGET_KEY, String(mb > 0 ? Math.round(mb) : DEFAULT_BUDGET_MB)); } catch { /* per-viewer convenience only */ }
-  view = { ...view, budgetMB: readBudgetMB(), level: guardLevel(view.footprintMB, readBudgetMB()) };
+function readNum(key: string, dflt: number): number {
+  try {
+    const v = Number(localStorage.getItem(key));
+    return v > 0 ? v : dflt;
+  } catch { return dflt; }
+}
+export function readSeatBudgetMB(): number { return readNum(SEAT_BUDGET_KEY, DEFAULT_SEAT_BUDGET_MB); }
+export function readSelfHeapBudgetMB(): number { return readNum(SELF_HEAP_KEY, DEFAULT_SELF_HEAP_MB); }
+
+export function setSeatBudgetMB(mb: number): void {
+  try { localStorage.setItem(SEAT_BUDGET_KEY, String(mb > 0 ? Math.round(mb) : DEFAULT_SEAT_BUDGET_MB)); } catch { /* per-viewer convenience only */ }
+  const b = readSeatBudgetMB();
+  view = { ...view, seatBudgetMB: b, seatLevel: guardLevel(view.seatMB, b) };
+  emit();
+}
+export function setSelfHeapBudgetMB(mb: number): void {
+  try { localStorage.setItem(SELF_HEAP_KEY, String(mb > 0 ? Math.round(mb) : DEFAULT_SELF_HEAP_MB)); } catch { /* per-viewer convenience only */ }
+  const b = readSelfHeapBudgetMB();
+  view = { ...view, selfHeapBudgetMB: b, selfLevel: selfLevelOf(view.selfHeapMB, view.selfNodes, b) };
   emit();
 }
 
-let view: GuardView = { known: false, footprintMB: 0, budgetMB: DEFAULT_BUDGET_MB, level: 0, renderers: [], totalMB: 0, at: 0, err: false };
+function fresh(): GuardView {
+  return {
+    seatKnown: false, seatMB: 0, seatBudgetMB: DEFAULT_SEAT_BUDGET_MB, seatLevel: 0, renderers: [], totalMB: 0, seatAt: 0, seatErr: false,
+    selfKnown: false, selfHeapMB: 0, selfNodes: 0, selfHeapBudgetMB: DEFAULT_SELF_HEAP_MB, selfLevel: 0, selfAt: 0, selfErr: false,
+  };
+}
+
+let view: GuardView = fresh();
 const subs = new Set<(v: GuardView) => void>();
-let timer: number | null = null;
-let inflight: Promise<void> | null = null;
-let prevLevel: GuardLevel | null = null;
+let seatTimer: number | null = null;
+let selfTimer: number | null = null;
+let seatInflight: Promise<void> | null = null;
+let selfInflight: Promise<void> | null = null;
+let prevSelfLevel: GuardLevel | null = null;
 let lastMarkAt = 0;
 
 interface RssResp { heaviest_footprint_mb?: number; heaviest_mb?: number; renderers?: Renderer[]; total_mb?: number }
+interface TabcostResp { tabs?: { url?: string; heap_bytes?: number; dom_nodes?: number }[] }
 
-async function inscribe(prev: GuardLevel, next: GuardLevel, fp: number, budget: number): Promise<void> {
-  const text = `guard: cockpit RAM ${LEVEL_NAME[prev]}→${LEVEL_NAME[next]} · footprint ${fp}MB / budget ${budget}MB (${Math.round((fp / budget) * 100)}%) · heaviest renderer by /rss`;
+async function inscribe(prev: GuardLevel, next: GuardLevel, heapMB: number, nodes: number, budget: number): Promise<void> {
+  const text = `guard: cockpit SELF ${LEVEL_NAME[prev]}→${LEVEL_NAME[next]} · js heap ${heapMB}MB / ${budget}MB · dom nodes ${nodes} / ${DEFAULT_SELF_NODES} · this tab's /tabcost row`;
   try {
     await fetch(`${BASE}/work`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'record', by: 'cockpit', text }) });
   } catch { /* the mark is best-effort; the tile still shows the level */ }
 }
 
-async function probeOnce(): Promise<void> {
-  if (inflight) return inflight;
-  inflight = (async () => {
+async function probeSeat(): Promise<void> {
+  if (seatInflight) return seatInflight;
+  seatInflight = (async () => {
     try {
       const r = await fetch(`${BASE}/rss`);
       if (!r.ok) throw new Error(String(r.status));
       const j = (await r.json()) as RssResp;
       const fp = j.heaviest_footprint_mb || 0;
-      const budget = readBudgetMB();
-      const level = guardLevel(fp, budget);
-      const now = Date.now();
-      view = { known: fp > 0, footprintMB: fp, budgetMB: budget, level, renderers: j.renderers || [], totalMB: j.total_mb || 0, at: now, err: false };
-      if (fp > 0) {
-        if (shouldInscribe(prevLevel, level, lastMarkAt, now)) { lastMarkAt = now; void inscribe(prevLevel as GuardLevel, level, fp, budget); }
-        prevLevel = level;
-      }
+      const budget = readSeatBudgetMB();
+      view = { ...view, seatKnown: fp > 0, seatMB: fp, seatBudgetMB: budget, seatLevel: guardLevel(fp, budget), renderers: j.renderers || [], totalMB: j.total_mb || 0, seatAt: Date.now(), seatErr: false };
     } catch {
-      view = { ...view, err: true };
+      view = { ...view, seatErr: true };
     } finally {
-      inflight = null;
+      seatInflight = null;
       emit();
     }
   })();
-  return inflight;
+  return seatInflight;
+}
+
+function selfIdentity(): { host: string; id: string } {
+  try {
+    const hp = new URLSearchParams(location.hash.replace(/^#/, ''));
+    return { host: location.host, id: hp.get('c') || '' };
+  } catch { return { host: '', id: '' }; }
+}
+
+async function probeSelf(): Promise<void> {
+  if (selfInflight) return selfInflight;
+  selfInflight = (async () => {
+    try {
+      const r = await fetch(`${BASE}/tabcost`);
+      if (!r.ok) throw new Error(String(r.status));
+      const j = (await r.json()) as TabcostResp;
+      const me = selfIdentity();
+      const row = (j.tabs || []).find((t) => isSelfTab(t.url || '', me.host, me.id));
+      const heapMB = row?.heap_bytes ? Math.round(row.heap_bytes / 1048576) : 0;
+      const nodes = row?.dom_nodes || 0;
+      const budget = readSelfHeapBudgetMB();
+      const level = selfLevelOf(heapMB, nodes, budget);
+      const now = Date.now();
+      view = { ...view, selfKnown: heapMB > 0, selfHeapMB: heapMB, selfNodes: nodes, selfHeapBudgetMB: budget, selfLevel: level, selfAt: now, selfErr: false };
+      if (heapMB > 0) {
+        if (shouldInscribe(prevSelfLevel, level, lastMarkAt, now)) { lastMarkAt = now; void inscribe(prevSelfLevel as GuardLevel, level, heapMB, nodes, budget); }
+        prevSelfLevel = level;
+      }
+    } catch {
+      view = { ...view, selfErr: true };
+    } finally {
+      selfInflight = null;
+      emit();
+    }
+  })();
+  return selfInflight;
 }
 
 function emit() { subs.forEach((s) => s(view)); }
 
-function schedule() {
-  if (timer != null) window.clearTimeout(timer);
-  const ms = typeof document !== 'undefined' && document.hidden ? POLL_HIDDEN_MS : POLL_SHOWN_MS;
-  timer = window.setTimeout(async () => { await probeOnce(); if (subs.size) schedule(); }, ms);
+function scheduleSeat() {
+  if (seatTimer != null) window.clearTimeout(seatTimer);
+  const ms = typeof document !== 'undefined' && document.hidden ? SEAT_POLL_HIDDEN_MS : SEAT_POLL_SHOWN_MS;
+  seatTimer = window.setTimeout(async () => { await probeSeat(); if (subs.size) scheduleSeat(); }, ms);
+}
+function scheduleSelf() {
+  if (selfTimer != null) window.clearTimeout(selfTimer);
+  selfTimer = window.setTimeout(async () => { if (!(typeof document !== 'undefined' && document.hidden)) await probeSelf(); if (subs.size) scheduleSelf(); }, SELF_POLL_MS);
 }
 
-function onVis() { if (!document.hidden) void probeOnce(); schedule(); }
+function onVis() { if (!document.hidden) { void probeSeat(); void probeSelf(); } scheduleSeat(); }
 
 // useGuard — subscribe to the shared guard view; one probe loop for all consumers.
 export function useGuard(): GuardView {
@@ -130,16 +221,19 @@ export function useGuard(): GuardView {
   useEffect(() => {
     subs.add(setV);
     if (subs.size === 1) {
-      void probeOnce();
-      schedule();
+      void probeSeat();
+      void probeSelf();
+      scheduleSeat();
+      scheduleSelf();
       document.addEventListener('visibilitychange', onVis);
     }
     setV(view);
     return () => {
       subs.delete(setV);
       if (subs.size === 0) {
-        if (timer != null) window.clearTimeout(timer);
-        timer = null;
+        if (seatTimer != null) window.clearTimeout(seatTimer);
+        if (selfTimer != null) window.clearTimeout(selfTimer);
+        seatTimer = selfTimer = null;
         document.removeEventListener('visibilitychange', onVis);
       }
     };
@@ -148,14 +242,16 @@ export function useGuard(): GuardView {
 }
 
 export function __resetGuardForTests(): void {
-  view = { known: false, footprintMB: 0, budgetMB: DEFAULT_BUDGET_MB, level: 0, renderers: [], totalMB: 0, at: 0, err: false };
+  view = fresh();
   subs.clear();
-  if (timer != null) window.clearTimeout(timer);
-  timer = null;
-  inflight = null;
-  prevLevel = null;
+  if (seatTimer != null) window.clearTimeout(seatTimer);
+  if (selfTimer != null) window.clearTimeout(selfTimer);
+  seatTimer = selfTimer = null;
+  seatInflight = selfInflight = null;
+  prevSelfLevel = null;
   lastMarkAt = 0;
 }
 
-// __probeForTests — one probe, no scheduling (tests drive the loop by hand).
-export function __probeForTests(): Promise<void> { return probeOnce(); }
+// __probeForTests — one seat probe and one self probe, no scheduling.
+export async function __probeForTests(): Promise<void> { await probeSeat(); await probeSelf(); }
+export function __viewForTests(): GuardView { return view; }

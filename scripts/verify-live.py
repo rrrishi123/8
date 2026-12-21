@@ -157,6 +157,17 @@ def _slope_per_min(samples):
     return 60.0 * sum((t - mt) * (v - mv) for t, v in pts) / den
 
 
+def _pid_footprint_mb(pid):
+    """One renderer's phys_footprint from /rss renderers[] (the honest per-TAB number
+    when the caller knows which renderer is the cockpit: note the pids, open ONLY the
+    cockpit, the new pid is it). 0 when that pid is not listed."""
+    d = get(COLLECTOR + "/rss")
+    for r in d.get("renderers", []) or []:
+        if int(r.get("pid", -1)) == pid:
+            return int(r.get("footprint_mb", 0) or 0)
+    return 0
+
+
 def _cockpit_tabcost(port):
     """The cockpit tab's own CDP cost (js heap MB, dom nodes) from /tabcost, or (None, None).
     /tabcost walks every tab over CDP (seconds), so the caller samples it sparsely."""
@@ -177,24 +188,29 @@ def sustain():
     PASS iff BOTH hold for the whole window: max footprint < --budget AND the footprint
     slope is flat (< --slope MB/min) — a tab that is under budget but still climbing
     has not been fixed, only delayed. Prints the honest numbers and one JSON line.
-        python3 scripts/verify-live.py --sustain 10 --budget 400 --every 2 --cockpit-port 8088
+    WHICH footprint: with --pid N, THAT renderer's (the honest per-tab number — note the
+    renderer pids, open ONLY the cockpit in the seat, the new pid is the cockpit); without
+    it, the seat's heaviest renderer (the weather, which may be another tab — said so).
+        python3 scripts/verify-live.py --sustain 10 --budget 400 --every 2 --cockpit-port 8090 --pid 12345
     """
-    minutes = float(_arg("--sustain", "10") if _arg("--sustain", "10") not in ("--budget", "--every", "--cockpit-port", "--slope") else "10")
+    minutes = float(_arg("--sustain", "10") if _arg("--sustain", "10") not in ("--budget", "--every", "--cockpit-port", "--slope", "--pid") else "10")
     budget = int(_arg("--budget", "400"))
     every = float(_arg("--every", "2"))
     max_slope = float(_arg("--slope", "2"))
     port = _arg("--cockpit-port", "8088")
+    pid = int(_arg("--pid", "0") or 0)
     health = get(COLLECTOR + "/health")
     build = health.get("build", "?") if "_err" not in health else "DOWN"
     panes = get(COLLECTOR + "/panes").get("n", "?")
     tabs = len(_tabs())
-    print(f"  sustain · collector {build} · {panes} panes · {tabs} tabs · budget {budget}MB · {minutes:g} min @ {every:g}s · cockpit :{port}")
+    which = f"renderer pid {pid} (the cockpit's own)" if pid else "the seat's HEAVIEST renderer (weather — may be another tab)"
+    print(f"  sustain · collector {build} · {panes} panes · {tabs} tabs · budget {budget}MB · {minutes:g} min @ {every:g}s · cockpit :{port} · measuring {which}")
     t0 = time.time()
     fps, heaps, doms = [], [], []
     last_cost = -1e9
     while time.time() - t0 < minutes * 60:
         t = time.time() - t0
-        fp = footprint_mb()
+        fp = _pid_footprint_mb(pid) if pid else footprint_mb()
         fps.append((t, fp if fp > 0 else None))
         if t - last_cost >= 30:
             h, d = _cockpit_tabcost(port)
@@ -221,7 +237,7 @@ def sustain():
         if not ok:
             allok = False
         print(f"   [{'PASS' if ok else 'FAIL'}] {name:40s} {detail}")
-    print(json.dumps({"sustain_min": minutes, "budget_mb": budget, "build": build, "panes": panes, "tabs": tabs,
+    print(json.dumps({"sustain_min": minutes, "budget_mb": budget, "build": build, "panes": panes, "tabs": tabs, "pid": pid or None, "seat_heaviest_mb_now": footprint_mb(),
                       "fp_min": vals[0], "fp_median": med, "fp_max": vals[-1], "fp_slope_mb_per_min": s_fp,
                       "heap_slope_mb_per_min": s_heap, "pass": allok}))
     print(f"\n  {'✓ SUSTAIN PASS' if allok else '✗ SUSTAIN FAIL'}")
