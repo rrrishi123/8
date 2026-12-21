@@ -551,6 +551,7 @@ func paneAlive(pane string) bool {
 	if pane == "" {
 		return false
 	}
+	pane = canonPane(pane) // records carry bare "%N"; a multi-socket witness spells it "<default>/%N"
 	for _, p := range tmuxPanes() {
 		if p.ID == pane {
 			return harnessKind(p.Cmd) != ""
@@ -656,6 +657,7 @@ func sendPane(pane, msg string, onDead func(), idleGuard bool) bool {
 	if tb == "" {
 		return false
 	}
+	pane = canonPane(pane) // one spelling per pane (tmux_sockets.go); tmuxRun routes it to its server
 	if idleGuard {
 		if !paneIdle(pane) {
 			return false
@@ -860,7 +862,7 @@ func ledgerFamily(items []workItem) map[string]bool {
 			// back into the family. A mind is family only if it touched the ledger
 			// under its own pane id; names are not lineage until the declaration
 			// layer maps them (#896).
-			if isPaneID(who) {
+			if isSocketPaneID(who) { // "%N" or "<socket>/%N"
 				fam[who] = true
 			}
 		}
@@ -1124,6 +1126,30 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.Text = strings.TrimSpace(p.Text)
+		// rail:foreign-socket at the WRITE throat (tmux_sockets.go, pmf #11114): an
+		// assignee or notify target on another tmux server than the caller's seat is
+		// the second keyboard (router/inbox/auto-summon end in sendToPane). Refused
+		// here, witnessed, before anything is inscribed; the cockpit passes only by
+		// naming the socket.
+		// rail:off-box-keyboard (higgs #11166, pmf #11169; panes_rails.go): on a hub
+		// without a token, a caller off loopback may post TEXT but may not route
+		// work to a pane nor flip to doing — each of those ends in sendToPane.
+		if offBoxKeyboard(r) && (p.Assignee != "" || p.Notify != "" || p.Status == "doing") {
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"why":"rail:off-box-keyboard","by":%q,"remote":%q}}}`, p.ID, p.By, r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:off-box-keyboard", "note": "off loopback on a hub without a token, a caller may post text but may not assign, notify or flip to doing (those type into panes); run the hub with -token/EIGHT_TOKEN and send X-8-Token"})
+			return
+		}
+		for _, target := range []string{p.Assignee, p.Notify} {
+			if why := c.socketRailForTarget(r, p.Key, target); why != "" {
+				c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"target":%q,"why":%q,"by":%q}}}`, p.ID, target, why, p.By))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": why, "target": target, "note": "a declared seat routes work only to panes on its own tmux server; the cockpit names the socket (\"<socket>/%N\")"})
+				return
+			}
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		var ackID int64                // #313: the created/affected item's id, told not inferred; 0 = nothing matched
 		if p.Text != "" && p.ID == 0 { // add (optionally with plan-edges: deps, prio, assignee)

@@ -14,6 +14,10 @@ package main
 // call site changes. Unset = today's behaviour (inherit, else default). The
 // resolution is pure and tested; the env mechanism is tmux's own contract
 // (socket_path,pid,session in $TMUX; pid and session are ignored for lookups).
+//
+// N servers: EIGHT_TMUX_SOCKETS (tmux_sockets.go) lists every server ONE witness
+// probes; then each tmux call is routed by its pane's socket (socketArgs) and
+// $TMUX is set to the FIRST listed server, the one a bare "%N" belongs to.
 
 import (
 	"os"
@@ -43,7 +47,10 @@ func tmuxSocketPath(val, tmpdir string, uid int) string {
 func tmuxEnvValue(socketPath string) string { return socketPath + ",0,0" }
 
 func init() {
-	if p := tmuxSocketPath(os.Getenv("EIGHT_TMUX_SOCKET"), os.Getenv("TMUX_TMPDIR"), os.Getuid()); p != "" {
+	// The default server: the first of EIGHT_TMUX_SOCKETS, else EIGHT_TMUX_SOCKET.
+	// Every routed call carries its own -S; $TMUX is the floor for anything that
+	// still inherits (a child shell the collector spawns, a control client).
+	if p := defaultSock().Path; p != "" {
 		_ = os.Setenv("TMUX", tmuxEnvValue(p))
 	}
 }

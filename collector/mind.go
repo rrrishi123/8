@@ -111,16 +111,7 @@ func (c *collector) healRole(name, seat, newUUID string) {
 // (self-healing the uuid binding), and contract issues. heal=true rewrites the
 // stores when a named seat's live uuid has moved.
 func (c *collector) resolveMinds(heal bool) []mindView {
-	pidOf := map[string]string{}
-	if tb := tmuxBin(); tb != "" {
-		if out, err := exec.Command(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}").Output(); err == nil {
-			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if id, pid, ok := strings.Cut(ln, "|"); ok {
-					pidOf[id] = pid
-				}
-			}
-		}
-	}
+	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes (tmux_sockets.go)
 	uu := paneUUIDs()
 	seatName := dbSeatNames()
 	uuidCount := map[string]int{}

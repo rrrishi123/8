@@ -83,6 +83,7 @@ func TestPilotCmd(t *testing.T) {
 }
 
 func TestCallerPaneBarePaneID(t *testing.T) {
+	withSockets(t, []tmuxSock{{}}) // one server: a bare id stays bare (tmux_sockets.go)
 	if got := callerPane(" %81 "); got != "%81" {
 		t.Fatalf("callerPane(%%81) = %q", got)
 	}
@@ -94,6 +95,7 @@ func TestCallerPaneBarePaneID(t *testing.T) {
 // R2 (#10755): an X-8-Actor that is not a mind of this hub drives nothing — every
 // target denied with rail:foreign-actor, explicit list or fan-out alike.
 func TestForeignActorRail(t *testing.T) {
+	withSockets(t, []tmuxSock{{}}) // one server: bare ids as this hub spells them (tmux_sockets.go)
 	cmdOf := map[string]string{"%12": "claude.exe", "%82": "claude.exe"}
 	ok, denied := applyRails([]string{"%12", "%82"}, railCtx{cmdOf: cmdOf, explicit: true, foreign: true})
 	if len(ok) != 0 || len(denied) != 2 || denied[0].Why != "rail:foreign-actor" || denied[1].Why != "rail:foreign-actor" {

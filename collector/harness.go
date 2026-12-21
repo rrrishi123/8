@@ -23,6 +23,7 @@ func harnessKind(cmd string) string {
 }
 
 func paneKind(pane string) string {
+	pane = canonPane(pane) // one spelling per pane (tmux_sockets.go)
 	for _, p := range tmuxPanes() {
 		if p.ID == pane {
 			return harnessKind(p.Cmd)

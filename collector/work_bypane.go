@@ -62,8 +62,8 @@ func (c *collector) handleWorkByPane(w http.ResponseWriter, r *http.Request) {
 			pane = resolve(it.Assignee) // name/uuid/%N -> current %N (memoized)
 		}
 		lg := pool
-		if strings.HasPrefix(pane, "%") {
-			lg = get(pane)
+		if isSocketPaneID(pane) { // "%N" or "<socket>/%N"
+			lg = get(canonPane(pane))
 		}
 		if it.Status == "doing" {
 			lg.Doing = append(lg.Doing, it.ID)

@@ -198,7 +198,7 @@ func remintItems(items []workItem, boot string, l *lineageFile, livePane map[str
 		wait := false
 		for _, f := range fields {
 			v := *f.p
-			if !isPaneID(v) {
+			if !isSocketPaneID(v) { // "%N" or "<socket>/%N"
 				continue
 			}
 			uuid := old[v]
@@ -248,16 +248,7 @@ func (c *collector) witnessLineage(now string) {
 	if boot == "" {
 		return
 	}
-	pidOf := map[string]string{}
-	if tb := tmuxBin(); tb != "" {
-		if out, err := tmuxOut(tb, "list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}"); err == nil {
-			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if id, pid, ok := strings.Cut(ln, "|"); ok {
-					pidOf[id] = pid
-				}
-			}
-		}
-	}
+	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes (tmux_sockets.go)
 	uu := paneUUIDs()
 	paneUUID := map[string]string{}
 	livePane := map[string]string{}

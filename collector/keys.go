@@ -7,10 +7,13 @@ package main
 // (#9753 invention-forge; #10089 phantom spellings). A key closes the forge for
 // GROUNDED votes without a central secret:
 //
-//   MINT      POST /identity (already loopback + live-pane-uuid verified) hands
-//             the declaring mind {key, key_id, key_expires}. Key = 16 random
-//             bytes hex; TTL keyTTL; re-declaring mints a fresh one, the old
-//             stays valid until it expires.
+//   MINT      POST /identity (a LOCAL PROCESS only — loopback, no browser
+//             headers — plus live-pane-uuid verified) hands the declaring mind
+//             {key, key_id, key_expires}. The uuid is PUBLIC (GET /identity
+//             lists it), so knowing it proves nothing: being a local process is
+//             the proof of presence (higgs #11157). Key = 16 random bytes hex;
+//             TTL keyTTL; re-declaring mints a fresh one, the old stays valid
+//             until it expires.
 //   USE       an ack/record carries the key (X-8-Key header or {"key":...}).
 //             The ledger stores {grounded, key_id} on the ack: grounded when the
 //             key is live AND bound to the same mind the by-string names.

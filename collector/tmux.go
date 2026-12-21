@@ -20,9 +20,9 @@ import (
 // focus attention on a sibling's conversation without commanding it — the
 // witness READS a peer's history, it doesn't drive it. GET /tmuxsummary?pane=%N.
 func (c *collector) handleTmuxSummary(w http.ResponseWriter, r *http.Request) {
-	pane := r.URL.Query().Get("pane")
+	pane := canonPane(r.URL.Query().Get("pane")) // "%N" or "<socket>/%N"
 	tb := tmuxBin()
-	if !strings.HasPrefix(pane, "%") || tb == "" {
+	if !isSocketPaneID(pane) || tb == "" {
 		http.Error(w, `{"error":"need pane=%N"}`, http.StatusBadRequest)
 		return
 	}
@@ -105,9 +105,9 @@ func (c *collector) handleTmuxSummary(w http.ResponseWriter, r *http.Request) {
 // "summarise": the reading must be dynamic to what this pane is actually doing.
 // GET /attention?pane=%N. Witness-only: reading never drives the pane.
 func (c *collector) handleAttention(w http.ResponseWriter, r *http.Request) {
-	pane := r.URL.Query().Get("pane")
+	pane := canonPane(r.URL.Query().Get("pane")) // "%N" or "<socket>/%N"
 	tb := tmuxBin()
-	if !strings.HasPrefix(pane, "%") || tb == "" {
+	if !isSocketPaneID(pane) || tb == "" {
 		http.Error(w, `{"error":"need pane=%N"}`, http.StatusBadRequest)
 		return
 	}
@@ -121,7 +121,7 @@ func (c *collector) handleAttention(w http.ResponseWriter, r *http.Request) {
 	// served as the arc; fall to the marks — the only live substrate.
 	uu := paneUUIDs()
 	pidOf := ""
-	if out, err := exec.Command(tb, "display-message", "-p", "-t", pane, "#{pane_pid}").Output(); err == nil {
+	if out, err := tmuxOut(tb, "display-message", "-p", "-t", pane, "#{pane_pid}"); err == nil {
 		pidOf = strings.TrimSpace(string(out))
 	}
 	mindName, _ := nameForUUID(uu[pidOf])
@@ -320,25 +320,18 @@ func (c *collector) handleTmuxSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"POST only — /tmuxsend is a keyboard (rail:method)"}`, http.StatusMethodNotAllowed)
 		return
 	}
-	pane, keys := r.URL.Query().Get("pane"), r.URL.Query().Get("keys")
-	ok := strings.HasPrefix(pane, "%") && len(pane) > 1
-	for _, ch := range pane[1:] {
-		if ch < '0' || ch > '9' {
-			ok = false
-			break
-		}
-	}
+	pane, keys := canonPane(r.URL.Query().Get("pane")), r.URL.Query().Get("keys") // "%N" or "<socket>/%N" (tmux_sockets.go)
 	tb := tmuxBin()
-	if !ok || tb == "" || keys == "" {
+	if !isSocketPaneID(pane) || tb == "" || keys == "" {
 		http.Error(w, `{"error":"need pane=%N and keys="}`, http.StatusBadRequest)
 		return
 	}
-	if err := exec.Command(tb, "send-keys", "-t", pane, "-l", keys).Run(); err != nil {
+	if err := tmuxRun(tb, "send-keys", "-t", pane, "-l", keys); err != nil {
 		http.Error(w, `{"error":"send failed"}`, http.StatusBadGateway)
 		return
 	}
 	if r.URL.Query().Get("enter") == "1" {
-		exec.Command(tb, "send-keys", "-t", pane, "Enter").Run()
+		_ = tmuxRun(tb, "send-keys", "-t", pane, "Enter")
 	}
 	c.publish(fmt.Sprintf(`{"session":"tmux","origin":"COLLECTOR","frame":{"method":"tmux.send","params":{"pane":%q,"keys":%q}}}`, pane, keys))
 	w.Header().Set("Content-Type", "application/json")

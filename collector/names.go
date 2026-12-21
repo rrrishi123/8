@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -61,34 +60,32 @@ func (c *collector) syncPaneNames(now time.Time) {
 	if tb == "" {
 		return
 	}
-	out, err := exec.Command(tb, "list-panes", "-a", "-F",
-		"#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@mind}|#{@mind_by}|#{session_name}:#{window_index}.#{pane_index}").Output()
-	if err != nil {
-		return
-	}
 	uu := paneUUIDs()
-	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	// every server this witness probes (tmux_sockets.go); the border option is
+	// set on the pane's OWN server (tmuxRun routes "-t <socket>/%N").
+	tmuxEachSocket(tb, []string{"list-panes", "-a", "-F",
+		"#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@mind}|#{@mind_by}|#{session_name}:#{window_index}.#{pane_index}"}, func(s tmuxSock, ln string) {
 		f := strings.SplitN(ln, "|", 6)
 		if len(f) != 6 || harnessKind(f[2]) == "" {
-			continue
+			return
 		}
-		pane, ppid, mind, by, seat := f[0], f[1], f[3], f[4], f[5]
+		pane, ppid, mind, by, seat := qualifyPane(s, f[0]), f[1], f[3], f[4], f[5]
 		uuid := uu[ppid]
 		if uuid == "" {
-			continue
+			return
 		}
 		if by == "user" && mind != "" {
 			// YOUR choice — import it as the mind's name, mark it yours, never override.
 			if roleUUID(mind) != uuid || !userOwned(uuid) {
 				c.setName(mind, seat, uuid, "user")
 			}
-			continue
+			return
 		}
 		// collector-owned: reflect the resolved name onto the border.
 		resolved, _ := nameForUUID(uuid)
 		if resolved != "" && mind != resolved {
-			exec.Command(tb, "set", "-p", "-t", pane, "@mind", resolved).Run()
-			exec.Command(tb, "set", "-p", "-t", pane, "@mind_by", "8").Run()
+			_ = tmuxRun(tb, "set", "-p", "-t", pane, "@mind", resolved)
+			_ = tmuxRun(tb, "set", "-p", "-t", pane, "@mind_by", "8")
 		}
-	}
+	})
 }
