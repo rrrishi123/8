@@ -30,6 +30,11 @@ type relayCmd struct {
 	By     string          `json:"by,omitempty"`   // who issued it (witness) — FORWARDED to the peer as X-8-Actor (relay_actor.go)
 	Hub    string          `json:"hub,omitempty"`  // the hub that queued it (selfHostName) — the peer sees it as X-8-Relay
 	At     string          `json:"at"`
+	// Confirm — the operator's word for a write to an UNPROVEN peer
+	// (relay_proven.go rail:unproven-peer): "unproven". Read at the door, cleared
+	// before the command is queued — it is the caller's consent HERE, never a
+	// field the peer sees.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 type relayResult struct {
@@ -130,7 +135,18 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:peer-drive", "why": why, "peer": host, "path": cmd.Path})
 				return
 			}
+			// rail:unproven-peer (relay_proven.go; higgs #11455 — this is the SECOND door
+			// to a peer's keyboard, handlePanesSend's remote loop is the first): a forger
+			// advertises drive=drive too, so the one question left is whether this peer's
+			// beat was judged by the hub's token (#108 Proven). Unproven => the operator's
+			// exact word in the body, or refused with the why a card can show.
+			if ok, why := relayProvenAllowed(host, cmd.Confirm); !ok {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:unproven-peer", "why": why, "peer": host, "path": cmd.Path})
+				return
+			}
 		}
+		cmd.Confirm = "" // consent was given HERE; the queued command carries no trace of it
 		cmd.ID = newRelayID()
 		cmd.By = by
 		cmd.Hub = selfHostName()

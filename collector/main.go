@@ -1518,6 +1518,10 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		All   bool     `json:"all"`
 		Text  string   `json:"text"`
 		Force bool     `json:"force"` // operator override: send even into BUSY panes (they queue it) — not only idle ones
+		// Confirm — the operator's explicit word for a remote target whose peer is
+		// UNVERIFIED (relay_proven.go rail:unproven-peer): "unproven". Local
+		// targets ignore it.
+		Confirm string `json:"confirm,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
@@ -1670,6 +1674,16 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		if ok, why := relayDriveAllowed(host); !ok {
 			for _, p := range panes {
 				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:peer-drive: " + why})
+				deniedRemote++
+			}
+			continue
+		}
+		// rail:unproven-peer (relay_proven.go): a forger advertises drive=drive too, so
+		// the one question left is whether this peer's beat was judged by the hub's
+		// token (#108 Proven). Unproven => the operator's explicit confirm, or denied.
+		if ok, why := relayProvenAllowed(host, req.Confirm); !ok {
+			for _, p := range panes {
+				out = append(out, railVerdict{Pane: host + "/" + p, Why: "rail:unproven-peer: " + why})
 				deniedRemote++
 			}
 			continue
