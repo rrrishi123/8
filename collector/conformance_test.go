@@ -210,27 +210,98 @@ func TestConfProbeMarkerIsNotAPass(t *testing.T) {
 }
 
 func TestConfSkew(t *testing.T) {
+	const relSHA = "b4867b9f5b9e0ed554adeb1fbf66b9fef33b786e" // what v0.0.5 resolves to in this table
+	resolve := func(tag string) string {
+		if tag == "v0.0.5" {
+			return relSHA
+		}
+		return "" // any other tag: the oracle cannot answer
+	}
 	for name, c := range map[string]struct {
 		self  string
 		peers map[string]string
 		want  string
 	}{
-		"no own build":     {"", map[string]string{"a": "v0.0.5"}, "unknown"},
-		"no peers":         {"v0.0.5", map[string]string{}, "green"},
-		"same build":       {"v0.0.5", map[string]string{"a": "v0.0.5", "b": "v0.0.5"}, "green"},
-		"silent peer only": {"v0.0.5", map[string]string{"a": ""}, "green"},
-		"one behind":       {"v0.0.5", map[string]string{"a": "v0.0.5", "b": "ac646f0+797e706-local"}, "degraded"},
+		"no own build":              {"", map[string]string{"a": "v0.0.5"}, "unknown"},
+		"self non-release":          {"ac646f0+797e706-local", map[string]string{}, "degraded"},
+		"no peers":                  {"v0.0.5", map[string]string{}, "green"},
+		"same tag":                  {"v0.0.5", map[string]string{"a": "v0.0.5"}, "green"},
+		"tag vs SHA of SAME commit": {"v0.0.5", map[string]string{"peerhost": relSHA}, "green"},
+		"tag vs 12-hex of same":     {"v0.0.5", map[string]string{"a": relSHA[:12]}, "green"},
+		"pseudo of same commit":     {"v0.0.5", map[string]string{"a": "v0.0.6-0.20261221184400-" + relSHA[:12]}, "green"},
+		"tag vs other commit":       {"v0.0.5", map[string]string{"a": "deadbeefcafe"}, "degraded"},
+		"peer dirty":                {"v0.0.5", map[string]string{"a": relSHA[:12] + "-dirty"}, "degraded"},
+		"peer composite local":      {"v0.0.5", map[string]string{"a": "ac646f0+797e706-local"}, "degraded"},
+		"unresolvable tag":          {"v0.0.5", map[string]string{"a": "v0.0.4"}, "degraded"},
+		"self tag unresolvable":     {"v9.9.9", map[string]string{"a": relSHA}, "green"},
+		"silent peer only":          {"v0.0.5", map[string]string{"a": ""}, "green"},
 	} {
-		got := confSkew(c.self, c.peers)
+		got := confSkew(c.self, c.peers, resolve)
 		if got.State != c.want {
-			t.Errorf("%s: state %s (%s), want %s", name, got.State, got.Reason, c.want)
+			t.Errorf("%s: state %s (%s / %s), want %s", name, got.State, got.Reason, got.Evidence, c.want)
 		}
 		if got.Name != "fleet-version-skew" || got.Arm != "host" {
 			t.Errorf("%s: identity %+v", name, got)
 		}
 	}
-	d := confSkew("v0.0.5", map[string]string{"omega": "old", "alpha": "older"})
-	if !strings.Contains(d.Reason, "alpha=older omega=old") {
+	// an unresolvable comparison is NAMED in the evidence, not hidden and not drift
+	u := confSkew("v9.9.9", map[string]string{"x": relSHA}, resolve)
+	if u.State != "green" || !strings.Contains(u.Evidence, "unresolved=x=") {
+		t.Fatalf("unresolvable must be listed, not drift: %+v", u)
+	}
+	d := confSkew("v0.0.5", map[string]string{"omega": "deadbeefcafe", "alpha": "0123456789ab"}, resolve)
+	if !strings.Contains(d.Reason, "alpha=0123456789ab omega=deadbeefcafe") {
 		t.Fatalf("differing hosts must be named in a stable order: %q", d.Reason)
+	}
+}
+
+func TestClassifyBuild(t *testing.T) {
+	for in, want := range map[string]string{
+		"":             "empty",
+		"v0.0.5":       "tag",
+		"b4867b9":      "rev",
+		"b4867b9f5b9e": "rev",
+		"b4867b9f5b9e0ed554adeb1fbf66b9fef33b786e": "rev",
+		"v0.0.6-0.20261221184400-b4867b9f5b9e":     "rev",
+		"v0.0.0-20261221184400-b4867b9f5b9e":       "rev",
+		"b4867b9f5b9e-dirty":                       "nonrelease",
+		"ac646f0+797e706+03ffd19-local":            "nonrelease",
+		"(devel)":                                  "nonrelease",
+	} {
+		if got := classifyBuild(in).Kind; got != want {
+			t.Errorf("classifyBuild(%q) = %s, want %s", in, got, want)
+		}
+	}
+	if r := classifyBuild("v0.0.6-0.20261221184400-b4867b9f5b9e").Rev; r != "b4867b9f5b9e" {
+		t.Errorf("pseudo-version rev = %q", r)
+	}
+}
+
+func TestConfTagRev_UsesTheOracleOnceThenCaches(t *testing.T) {
+	saved := gitLsRemote
+	defer func() { gitLsRemote = saved }()
+	confTagMu.Lock()
+	confTags = map[string]confTagEntry{}
+	confTagMu.Unlock()
+	calls := 0
+	gitLsRemote = func(repo, ref string) (string, error) {
+		calls++
+		if repo != "8" {
+			t.Fatalf("tag resolution must ask the 8 repo, asked %q", repo)
+		}
+		if ref == "refs/tags/v0.0.5^{}" {
+			return "b4867b9f5b9e0ed554adeb1fbf66b9fef33b786e\trefs/tags/v0.0.5^{}", nil
+		}
+		return "", nil
+	}
+	if got := confTagRev("v0.0.5"); got != "b4867b9f5b9e0ed554adeb1fbf66b9fef33b786e" {
+		t.Fatalf("resolved %q", got)
+	}
+	_ = confTagRev("v0.0.5")
+	if calls != 1 {
+		t.Fatalf("a resolved tag must be cached: %d oracle calls", calls)
+	}
+	if got := confTagRev("v0.0.4"); got != "" {
+		t.Fatalf("an unanswerable tag must resolve to empty, got %q", got)
 	}
 }
