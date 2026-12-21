@@ -134,7 +134,120 @@ def dup_groups():
     return {u: n for u, n in g.items() if n > 1}
 
 
+def _arg(name, default):
+    """--name value, or default."""
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
+def _slope_per_min(samples):
+    """Least-squares slope of (t_s, value) → value per MINUTE. None when < 3 points."""
+    pts = [(t, v) for t, v in samples if v is not None and v > 0]
+    if len(pts) < 3:
+        return None
+    n = len(pts)
+    mt = sum(t for t, _ in pts) / n
+    mv = sum(v for _, v in pts) / n
+    den = sum((t - mt) ** 2 for t, _ in pts)
+    if den == 0:
+        return None
+    return 60.0 * sum((t - mt) * (v - mv) for t, v in pts) / den
+
+
+def _pid_footprint_mb(pid):
+    """One renderer's phys_footprint from /rss renderers[] (the honest per-TAB number
+    when the caller knows which renderer is the cockpit: note the pids, open ONLY the
+    cockpit, the new pid is it). 0 when that pid is not listed."""
+    d = get(COLLECTOR + "/rss")
+    for r in d.get("renderers", []) or []:
+        if int(r.get("pid", -1)) == pid:
+            return int(r.get("footprint_mb", 0) or 0)
+    return 0
+
+
+def _cockpit_tabcost(port):
+    """The cockpit tab's own CDP cost (js heap MB, dom nodes) from /tabcost, or (None, None).
+    /tabcost walks every tab over CDP (seconds), so the caller samples it sparsely."""
+    d = get(COLLECTOR + "/tabcost", timeout=30)
+    for t in d.get("tabs", []) or []:
+        if f":{port}" in str(t.get("url", "")):
+            hb = t.get("heap_bytes")
+            return (round(hb / 1048576, 1) if hb else None, t.get("dom_nodes"))
+    return (None, None)
+
+
+def sustain():
+    """--sustain: the BENCHMARK-FIRST gate (#11349 (2), #11351). Nothing is reloaded or
+    driven; the cockpit is left exactly as the operator has it, under the load that is
+    there (65 panes, 42 tabs, both feds — whatever the field holds), and its weight is
+    SAMPLED over a window: /rss heaviest_footprint_mb (the honest Task-Manager number)
+    every --every seconds, the cockpit tab's own CDP heap + DOM nodes every ~30s.
+    PASS iff BOTH hold for the whole window: max footprint < --budget AND the footprint
+    slope is flat (< --slope MB/min) — a tab that is under budget but still climbing
+    has not been fixed, only delayed. Prints the honest numbers and one JSON line.
+    WHICH footprint: with --pid N, THAT renderer's (the honest per-tab number — note the
+    renderer pids, open ONLY the cockpit in the seat, the new pid is the cockpit); without
+    it, the seat's heaviest renderer (the weather, which may be another tab — said so).
+        python3 scripts/verify-live.py --sustain 10 --budget 400 --every 2 --cockpit-port 8090 --pid 12345
+    """
+    minutes = float(_arg("--sustain", "10") if _arg("--sustain", "10") not in ("--budget", "--every", "--cockpit-port", "--slope", "--pid") else "10")
+    budget = int(_arg("--budget", "400"))
+    every = float(_arg("--every", "2"))
+    max_slope = float(_arg("--slope", "2"))
+    port = _arg("--cockpit-port", "8088")
+    pid = int(_arg("--pid", "0") or 0)
+    health = get(COLLECTOR + "/health")
+    build = health.get("build", "?") if "_err" not in health else "DOWN"
+    panes = get(COLLECTOR + "/panes").get("n", "?")
+    tabs = len(_tabs())
+    which = f"renderer pid {pid} (the cockpit's own)" if pid else "the seat's HEAVIEST renderer (weather — may be another tab)"
+    print(f"  sustain · collector {build} · {panes} panes · {tabs} tabs · budget {budget}MB · {minutes:g} min @ {every:g}s · cockpit :{port} · measuring {which}")
+    t0 = time.time()
+    fps, heaps, doms = [], [], []
+    last_cost = -1e9
+    while time.time() - t0 < minutes * 60:
+        t = time.time() - t0
+        fp = _pid_footprint_mb(pid) if pid else footprint_mb()
+        fps.append((t, fp if fp > 0 else None))
+        if t - last_cost >= 30:
+            h, d = _cockpit_tabcost(port)
+            heaps.append((t, h)); doms.append((t, d))
+            last_cost = t
+        if int(t) % 60 < every:
+            print(f"   t+{int(t):4d}s  footprint {fp:5d} MB   heap {heaps[-1][1] if heaps else '·'} MB   dom {doms[-1][1] if doms else '·'}")
+        time.sleep(every)
+    vals = sorted(v for _, v in fps if v)
+    if not vals:
+        print("  ✗ no footprint samples — is /rss answering? (non-mac collector, or no Chromium renderer)")
+        sys.exit(2)
+    med = vals[len(vals) // 2]
+    s_fp = _slope_per_min(fps)
+    s_heap = _slope_per_min(heaps)
+    checks = [
+        (f"footprint max < budget {budget}MB", vals[-1] < budget, f"min {vals[0]} · median {med} · max {vals[-1]} MB over {len(vals)} samples"),
+        (f"footprint flat (slope < {max_slope:g} MB/min)", s_fp is not None and abs(s_fp) < max_slope, f"{s_fp:+.2f} MB/min" if s_fp is not None else "too few samples"),
+        ("cockpit heap flat (< 1 MB/min)", s_heap is None or abs(s_heap) < 1.0, f"{s_heap:+.2f} MB/min" if s_heap is not None else "no tabcost for the cockpit tab (info)"),
+    ]
+    print("\n  ── SUSTAIN RESULT ──")
+    allok = True
+    for name, ok, detail in checks:
+        if not ok:
+            allok = False
+        print(f"   [{'PASS' if ok else 'FAIL'}] {name:40s} {detail}")
+    print(json.dumps({"sustain_min": minutes, "budget_mb": budget, "build": build, "panes": panes, "tabs": tabs, "pid": pid or None, "seat_heaviest_mb_now": footprint_mb(),
+                      "fp_min": vals[0], "fp_median": med, "fp_max": vals[-1], "fp_slope_mb_per_min": s_fp,
+                      "heap_slope_mb_per_min": s_heap, "pass": allok}))
+    print(f"\n  {'✓ SUSTAIN PASS' if allok else '✗ SUSTAIN FAIL'}")
+    sys.exit(0 if allok else 1)
+
+
 def main():
+    if "--sustain" in sys.argv:
+        sustain()
+        return
     hard = "--no-hard" not in sys.argv
     checks = []  # (name, ok, detail)
 

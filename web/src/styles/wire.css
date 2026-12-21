@@ -553,6 +553,25 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--
 .work-play.on { background: #201b0b; border-color: #b8901f; color: #ffd43b; }
 .work-row[draggable="true"] { cursor: grab; }
 .work-row.todo:hover { background: #0f1320; }
+/* frugal window (#11347/#11351): what lies beyond the held rows is STATED, and one click widens it */
+.work-row.work-more .work-text { text-decoration: none; opacity: 1; }
+.work-older { background: #0d1326; border: 1px solid #2b3a6b; color: #91a7ff; font-size: 8.5px; padding: 1px 6px; border-radius: 8px; cursor: pointer; margin-left: 4px; }
+.work-older:hover { border-color: #91a7ff; }
+.work-stale { color: #ffa94d; font-size: 9px; margin-left: 6px; font-weight: 400; }
+
+/* RAM guard tile (#11349): the cockpit's own weight vs its budget — UNKNOWN is grey, never green */
+.ram-tile { display: inline-flex; align-items: center; gap: 4px; background: #0d1326; border: 1px solid #2b3a6b; color: #c5cbe3; font-size: 9px; padding: 1px 6px; border-radius: 8px; cursor: pointer; font-family: inherit; }
+.ram-tile .ram-dot { font-size: 8px; }
+.ram-tile .ram-lvl { opacity: .75; }
+/* each dot carries its own level (seat · self); the tile border carries the worse of the two */
+.ram-dot.ram-unknown { color: #6a7280; }
+.ram-dot.ram-ok { color: #69db7c; }
+.ram-dot.ram-lean { color: #ffd43b; }
+.ram-dot.ram-shed { color: #ffa94d; }
+.ram-dot.ram-over { color: #ff6b6b; }
+.ram-tile.ram-lean { border-color: #7a6a1f; }
+.ram-tile.ram-shed { border-color: #8a5a2a; }
+.ram-tile.ram-over { border-color: #ff6b6b; }
 
 /* ── pane cockpit (#641) ── */
 .pane-cockpit { display: flex; flex-direction: column; gap: 6px; padding: 6px; font-size: 12px; }

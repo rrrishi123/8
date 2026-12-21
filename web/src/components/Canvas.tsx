@@ -14,6 +14,7 @@ import { procinfo, rssFootprint, recordCtl, listSeries, replaySeries, addTab, ge
 import { GRID, SeqLedger, packWorld, onScreen, syncFontFromCSS, setUnit, levelForZoom, LEVELS, type Card, type Lane, type Level, type CardKind } from '../lib/cards';
 import { fetchNodes, buildTree, liveView, type BrowserNode, type Seat, type Tab, type HostNode, type ProfileNode } from '../lib/nodes';
 import { useReportedTexts, textOf } from '../lib/cardText';
+import { useGuard } from '../lib/guard';
 
 const BASE = import.meta.env.VITE_COLLECTOR_URL || 'http://127.0.0.1:7070';
 
@@ -95,6 +96,18 @@ export function Canvas({ session, focusKey }: { session: string | null; focusKey
   // usedJSHeapSize, ~1/3 of RSS). Each carries its own threshold so the adaptive
   // aperture engages on BOTH engines, not just Firefox. 'none' = no signal yet.
   const [memKind, setMemKind] = useState<'rss' | 'heap' | 'footprint' | 'none'>('none');
+  // RAM GUARD (#11349/#11351, lib/guard.ts, two signals after #11382): the SEAT
+  // level — 0 ok · 1 lean · 2 shed · 3 over — from the heaviest renderer's
+  // footprint vs the SEAT budget (default 1500MB = the old ceiling below, so
+  // today's gate is the top step). The seat's weather is the right key for the
+  // aperture: the frames we stream are what loads the seat. When the guard
+  // KNOWS, it decides: lean freezes the periphery and halves LOD, shed/over drop
+  // the hero to 1fps. What is shed is HELD BYTES (frames, pixels); every card
+  // stays mounted, titled and reachable (invariant 0). When the guard is UNKNOWN
+  // the older parentMem thresholds below still apply.
+  const guard = useGuard();
+  const gLvl = guard.seatKnown ? guard.seatLevel : -1;
+  const lodDiv = gLvl >= 1 ? 2 : 1; // lean and above: ask for half the pixels
   // the three attention layers, painted on the cards: where YOU are (human_here),
   // which agent drives each tab (controlled_by), and where 8 points (the hero).
   const [humanHere, setHumanHere] = useState('');
@@ -722,7 +735,7 @@ export function Canvas({ session, focusKey }: { session: string | null; focusKey
             const on = vis && p.top && big;
             body = <Viewport peer={c.peer.host} actor={`cockpit@${selfHost || 'peer'}`} session={c.peer.session} context={c.peer.ctx}
               url={c.peer.url} title={c.title} visible={on} live={on} act
-              fps={c.key === heroKey ? 2 : (on ? 0.5 : 0)} pinned={c.key === heroKey} lodW={lodBucket(p.w * cam.z)}
+              fps={gLvl >= 2 ? (c.key === heroKey ? 1 : 0) : gLvl === 1 ? (c.key === heroKey ? 2 : 0) : (c.key === heroKey ? 2 : (on ? 0.5 : 0))} pinned={c.key === heroKey} lodW={lodBucket((p.w * cam.z) / lodDiv)}
               onPin={() => setPinnedKey(c.key)} />;
           } else if (isVp) {
             const seatId = c.kind === 'seat' ? c.key : c.lane;
@@ -739,8 +752,10 @@ export function Canvas({ session, focusKey }: { session: string | null; focusKey
             const streams = !isParked && !shadow && (isText ? true : (isFox ? inSet : p.top)) && vis;
             body = <Viewport session={s} context={tab?.context} title={c.title} url={tab?.url}
               parked={isParked} visible={streams} live={!isParked && !shadow && live} dup={shadow}
-              fps={(memKind === 'heap' ? parentMem > 1200 : memKind === 'footprint' ? parentMem > 1500 : parentMem > 3500) ? (hero ? 1 : 0) : (hero ? 3 : (streams ? 0.4 : 0))} pinned={hero}
-              lodW={lodBucket(p.w * cam.z)}
+              fps={gLvl >= 0
+                ? (gLvl >= 2 ? (hero ? 1 : 0) : gLvl === 1 ? (hero ? 3 : 0) : (hero ? 3 : (streams ? 0.4 : 0)))
+                : ((memKind === 'heap' ? parentMem > 1200 : memKind === 'footprint' ? parentMem > 1500 : parentMem > 3500) ? (hero ? 1 : 0) : (hero ? 3 : (streams ? 0.4 : 0)))} pinned={hero}
+              lodW={lodBucket((p.w * cam.z) / lodDiv)}
               fx={isFox} fxNeedle={tab?.url ? hostOf(tab.url) : ''}
               onPin={() => setPinnedKey(c.key)}
               onAspect={(r) => setAspectBy((prev) => (Math.abs((prev[c.key] || 0) - r) > 0.01 ? { ...prev, [c.key]: r } : prev))}
