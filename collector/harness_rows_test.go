@@ -74,10 +74,10 @@ func TestResolveLauncherCmd(t *testing.T) {
 func TestMeasuredComm(t *testing.T) {
 	cases := map[string]string{
 		"/usr/local/bin/node /opt/homebrew/lib/node_modules/@google/gemini-cli/bundle/gemini.js --yolo": "gemini",
-		"node /opt/homebrew/bin/gemini":                     "gemini",
-		"node --max-old-space-size=4096 /x/gemini.mjs":      "gemini",
-		"node /x/node_modules/vite/bin/vite.js":             "node", // a dev server is not a harness
-		"node":                                              "node",
+		"node /opt/homebrew/bin/gemini":                 "gemini",
+		"node --max-old-space-size=4096 /x/gemini.mjs":  "gemini",
+		"node /x/node_modules/vite/bin/vite.js":         "node", // a dev server is not a harness
+		"node":                                          "node",
 		"/opt/agents/bin/cursor-agent --always-approve": "cursor-agent",
 		"/opt/agents/bin/grok --leader-socket /tmp/s":   "grok",
 		"zsh": "zsh",
