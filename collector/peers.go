@@ -40,6 +40,7 @@ type peer struct {
 	Manifest  json.RawMessage `json:"manifest,omitempty"`
 	Thumbnail string          `json:"thumbnail,omitempty"` // data-URI or url
 	Extra     json.RawMessage `json:"extra,omitempty"`
+	Panes     json.RawMessage `json:"panes,omitempty"`   // fleet_panes.go: the host's bounded pane organ (#11371 (6)) — merged like manifest/budget
 	Addr      string          `json:"addr,omitempty"`    // the peer's collector base URL (from its beat's source IP), for a cross-host budget poke — the per-peer refresh
 	Results   []relayResult   `json:"results,omitempty"` // #1267: results of relay commands this peer pulled last beat and ran locally
 	lastBeat  time.Time
@@ -47,6 +48,7 @@ type peer struct {
 	// instead of lingering forever (see the merge in handlePeers).
 	manifestAt time.Time
 	budgetAt   time.Time
+	panesAt    time.Time
 }
 
 // manifestHasTabs reports whether a beat's manifest actually carries tabs. A
@@ -136,6 +138,13 @@ func (c *collector) handlePeers(w http.ResponseWriter, r *http.Request) {
 			p.budgetAt = now
 		} else if prev, ok := peers[p.Host]; ok && budgetPopulated(prev.Extra) && now.Sub(prev.budgetAt) < peerStaleAfter {
 			p.Extra, p.budgetAt = prev.Extra, prev.budgetAt
+		}
+		// the PANES organ (fleet_panes.go) follows the same rule: a beater that
+		// does not carry it (an older peer-beat shell) must not erase the one that does.
+		if panesPopulated(p.Panes) {
+			p.panesAt = now
+		} else if prev, ok := peers[p.Host]; ok && panesPopulated(prev.Panes) && now.Sub(prev.panesAt) < peerStaleAfter {
+			p.Panes, p.panesAt = prev.Panes, prev.panesAt
 		}
 		results := p.Results // #1267: carry-back from the peer's last pull
 		p.Results = nil      // don't store the results ON the peer record; they go to the relay log

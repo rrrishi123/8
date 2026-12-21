@@ -5131,6 +5131,7 @@ func main() {
 	mux.HandleFunc("/work/playlist", c.handlePlaylist)
 	mux.HandleFunc("/work/by-pane", c.handleWorkByPane) // distributed ledger keyed on PANE NUMBERS: per pane doing-now vs next (work_bypane.go)
 	mux.HandleFunc("/panes", c.handlePanes)
+	mux.HandleFunc("/panes/fleet", c.handleFleetPanes) // #11371 (6): every host's panes, this one first (fleet_panes.go); remote ids host-qualified
 	mux.HandleFunc("/lineage", c.handleLineage)
 	mux.HandleFunc("/inbox", c.handleInbox)
 	mux.HandleFunc("/panes/inspect", c.handlePaneInspect)

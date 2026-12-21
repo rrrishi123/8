@@ -66,8 +66,19 @@ while :; do
   man='{}'
   [ -z "$SELF" ] || man=$(curl -s -m 4 "$SELF/manifest" 2>/dev/null | jq -c '{tabs:[.tabs[]|select(.status=="live")|{uid,ctx,url,session,opened_by,why,status}]}' 2>/dev/null)
   [ -n "$man" ] || man='{}'
-  body=$(jq -cn --arg host "$HOST" --argjson hr "$hr" --argjson man "$man" --argjson bud "$bud" --arg build "$build" \
-    '{host:$host,actor:"peer-beat",hostres:$hr,manifest:$man,extra:{budget:$bud,build:$build}}')
+  # PANES organ (collector/fleet_panes.go): this host's panes, bounded to 256 rows and
+  # the fields a card needs (no screens, no transcript paths, uuid as 8 chars); `total`
+  # carries the true count so a cut is visible. Absent when SELF is unset or /panes is
+  # down — the hub then keeps the last populated organ for 90s, like the manifest.
+  pan=''
+  [ -z "$SELF" ] || pan=$(curl -s -m 4 "$SELF/panes" 2>/dev/null | jq -c '{total:(.panes|length), at:(now|todate), panes:[.panes[:256][]|{id,socket,cmd,title:((.title//"")[:80]),harness,state,rss_mb,canonical_name,uuid8:((.claude_uuid//"")[:8])}]}' 2>/dev/null)
+  if [ -n "$pan" ]; then
+    body=$(jq -cn --arg host "$HOST" --argjson hr "$hr" --argjson man "$man" --argjson bud "$bud" --arg build "$build" --argjson pan "$pan" \
+      '{host:$host,actor:"peer-beat",hostres:$hr,manifest:$man,extra:{budget:$bud,build:$build},panes:$pan}')
+  else
+    body=$(jq -cn --arg host "$HOST" --argjson hr "$hr" --argjson man "$man" --argjson bud "$bud" --arg build "$build" \
+      '{host:$host,actor:"peer-beat",hostres:$hr,manifest:$man,extra:{budget:$bud,build:$build}}')
+  fi
   curl -s -m 6 "$RENDEZVOUS/peers" -H 'Content-Type: application/json' -H "X-8-Actor: peer-beat/$HOST" -d "$body" >/dev/null 2>&1 \
     || echo "[peer-beat $(date +%H:%M:%S)] beat to $RENDEZVOUS FAILED (unreachable?)"
   [ "${1:-}" != --once ] || break
