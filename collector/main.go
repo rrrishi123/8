@@ -1615,6 +1615,12 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 			}
 			return roleUUID(label)
 		})
+		// OFF-BOX, A NAME IS A LABEL (relay_actor.go offBoxLabel; higgs #11135,
+		// pmf #11144 n=2): a declared X-8-Actor from off loopback is foreign
+		// unless the hub runs with a shared token (auth() then already vouched).
+		if offBoxLabel(actor, r.RemoteAddr, os.Getenv("EIGHT_TOKEN")) {
+			rc.foreign = true
+		}
 		// RELAYED CALLER (relay_actor.go): a command pulled from a hub arrives on
 		// our own loopback as "relay/<hub>", a mind of no hub, so hubActor said
 		// foreign. It is allowed exactly as an undeclared loopback caller would be

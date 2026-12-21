@@ -116,7 +116,7 @@ func (c *collector) handleRelay(w http.ResponseWriter, r *http.Request) {
 		// or an undeclared caller on loopback (the operator; pages are the origin
 		// rail's). Every method but GET.
 		by := actorOf(r, "")
-		if relayIsWrite(cmd.Method) {
+		if relayIsAction(cmd.Method, cmd.Path) { // a write by method, or a GET to a path that acts (relayActionPaths)
 			if c.hubCallerForeign(by, r.RemoteAddr) {
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:foreign-actor", "peer": host, "path": cmd.Path})

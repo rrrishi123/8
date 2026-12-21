@@ -175,14 +175,36 @@ func TestRelayPeerAllowsPath(t *testing.T) {
 		want         bool
 	}{
 		{"get", "/health", true}, {"get", "/work", true}, {"get", "/panes", true},
-		{"post", "/panes/send", true}, {"post", "panes/send?x=1", true},
+		{"post", "/panes/send", true}, {"post", "panes/send?x=1", true}, {"get", "/panes/send", true},
 		{"post", "/work", false}, // the ledger is a keyboard (summon) and does not judge the label yet
 		{"post", "/act", false}, {"post", "/run", false}, {"post", "/relay?peer=x", false},
 		{"post", "/panes/sendx", false}, {"delete", "/panes/send", true},
+		// GET keyboards (sibling-1 #11127, higgs #11126): acting on a plain GET is an action
+		{"get", "/tmuxsend?pane=%251&text=x", false}, {"get", "/panes/tap?pane=%251", false},
+		{"get", "/work/next", false}, {"get", "/work/playlist?on=1", false}, {"get", "/daemonsignal?d=x", false},
+		{"get", "/adapters/fire?t=x", false}, {"get", "/nvimopen?buf=1", false}, {"get", "/dedup", false},
+		{"get", "/matrix", false}, {"get", "/sessions", false},
 	}
 	for _, c := range cases {
 		if got := relayPeerAllowsPath(c.method, c.path); got != c.want {
 			t.Errorf("relayPeerAllowsPath(%q,%q) = %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+}
+
+// A relayed command is an ACTION by method or by path; reads are neither.
+func TestRelayIsAction(t *testing.T) {
+	for _, c := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"get", "/health", false}, {"get", "/panes", false}, {"get", "/work?since=1", false}, {"get", "/manifest", false},
+		{"post", "/work", true}, {"post", "/health", true}, {"put", "/anything", true},
+		{"get", "/tmuxsend", true}, {"get", "/panes/tap", true}, {"get", "/act", true}, {"get", "/run", true},
+		{"get", "/work/next", true}, {"get", "/sessions/", true}, {"GET", "/matrix?x=1", true},
+	} {
+		if got := relayIsAction(c.method, c.path); got != c.want {
+			t.Errorf("relayIsAction(%q,%q) = %v, want %v", c.method, c.path, got, c.want)
 		}
 	}
 }
@@ -205,6 +227,29 @@ func TestRelayExecute_RefusesRelayedWritesOutsidePanesSend(t *testing.T) {
 	}
 }
 
+// higgs #11135 / sibling-1 #11152: off-box a declared name is a label — foreign
+// unless the hub runs with a shared token. Pure, shared by both R2 sites.
+func TestOffBoxLabel(t *testing.T) {
+	cases := []struct {
+		actor, addr, token string
+		want               bool
+	}{
+		{"%7", "10.0.0.5:1", "", true},               // a live pane id asserted from the tailnet, auth off
+		{"pmf", "100.64.0.9:1", "", true},            // a mind's name asserted from the tailnet, auth off
+		{"%7", "10.0.0.5:1", "shared-secret", false}, // auth on: auth() already refused tokenless writes
+		{"%7", "127.0.0.1:1", "", false},             // on loopback a name is judged by hubActor as before
+		{"%7", "[::1]:1", "", false},
+		{"", "10.0.0.5:1", "", false},            // undeclared: not this rule's case (R2 handles it)
+		{"relay/hubA", "127.0.0.1:1", "", false}, // the relay label arrives on loopback
+		{"relay/hubA", "10.0.0.5:1", "", true},   // the label from the LAN is a stranger
+	}
+	for _, c := range cases {
+		if got := offBoxLabel(c.actor, c.addr, c.token); got != c.want {
+			t.Errorf("offBoxLabel(%q,%q,token=%q) = %v, want %v", c.actor, c.addr, c.token != "", got, c.want)
+		}
+	}
+}
+
 // Hub side: the caller of the relay door is judged by this hub's R2 before
 // anything is queued — an undeclared caller only from loopback, a relay label never.
 func TestHubCallerForeign_Caller(t *testing.T) {
@@ -214,12 +259,23 @@ case $1 in
 esac
 `)
 	c := &collector{}
+	t.Setenv("EIGHT_TOKEN", "")
 	if c.hubCallerForeign("", "127.0.0.1:50000") {
 		t.Fatal("the operator on loopback is not foreign")
 	}
-	if c.hubCallerForeign("%7", "10.0.0.5:50000") {
-		t.Fatal("a live pane of this hub is a mind here, wherever it calls from")
+	if c.hubCallerForeign("%7", "127.0.0.1:50000") {
+		t.Fatal("a live pane of this hub, on loopback, is a mind here")
 	}
+	// higgs #11135: off-box a name is a LABEL — with auth off, a tailnet caller
+	// asserting a live pane id is foreign; with a shared token it may be trusted.
+	if !c.hubCallerForeign("%7", "10.0.0.5:50000") {
+		t.Fatal("an off-box caller asserting a live pane id is foreign while auth is off")
+	}
+	t.Setenv("EIGHT_TOKEN", "shared-secret-set-by-the-operator")
+	if c.hubCallerForeign("%7", "10.0.0.5:50000") {
+		t.Fatal("with a shared token (auth() already refused tokenless writes) the declared name may be trusted")
+	}
+	t.Setenv("EIGHT_TOKEN", "")
 	if !c.hubCallerForeign("", "10.0.0.5:50000") {
 		t.Fatal("an undeclared caller off loopback is foreign")
 	}
