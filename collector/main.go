@@ -5110,7 +5110,7 @@ func main() {
 	// lever (a), ready.go: readiness on its own loopback-only door, so the
 	// supervisor's life-or-death probe never queues behind the public listener
 	// or the expensive handlers. The main listener never depends on it.
-	if rp := readySockPath(); rp != "" {
+	if rp := readySockPath(*listen); rp != "" {
 		if err := c.serveReady(rp); err != nil {
 			log.Printf("ready door: %v — watch falls back to TCP /health", err)
 		} else {

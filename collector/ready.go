@@ -41,12 +41,28 @@ import (
 
 var readyStart = time.Now()
 
-// readySockPath — where this collector's readiness door lives.
-func readySockPath() string {
+// readySockPath — where the readiness door of the collector listening on
+// `listen` lives: keyed by EIGHT_HOME AND the listen port (sibling-1 #11140),
+// because two collectors can share one home — the :7199 fleet-ci smoke that
+// once poisoned the :7070 revive path (ownsBootConfig, up.go), any auxiliary
+// -listen — and a door keyed by home alone would be unlinked and re-served by
+// the later one, so a dead :7070 read READY from the smoke's socket and was
+// never revived. The watch derives the same path from the address it
+// supervises (probeAddr), so each collector is judged at its own door.
+// EIGHT_READY_SOCK overrides (tests; an operator who needs a shorter path).
+func readySockPath(listen string) string {
 	if p := strings.TrimSpace(os.Getenv("EIGHT_READY_SOCK")); p != "" {
 		return p
 	}
-	return eightPath("ready.sock")
+	port := listen
+	if i := strings.LastIndex(listen, ":"); i >= 0 {
+		port = listen[i+1:]
+	}
+	port = strings.TrimSpace(port)
+	if port == "" {
+		port = "7070"
+	}
+	return eightPath("ready-" + port + ".sock")
 }
 
 // handleReady — O(1): nothing here touches tmux, the brokers or the network,

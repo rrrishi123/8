@@ -99,8 +99,8 @@ func TestServeReadyUnixAndProbeFallback(t *testing.T) {
 	isolateHome(t, t.TempDir())
 	sock := shortSock(t)
 	t.Setenv("EIGHT_READY_SOCK", sock)
-	if readySockPath() != sock {
-		t.Fatalf("EIGHT_READY_SOCK not honoured: %s", readySockPath())
+	if readySockPath("127.0.0.1:7070") != sock {
+		t.Fatalf("EIGHT_READY_SOCK not honoured: %s", readySockPath("127.0.0.1:7070"))
 	}
 	c := &collector{}
 	if err := c.serveReady(sock); err != nil {
@@ -200,5 +200,31 @@ func TestHandleReadyNeverParsesOnTheProbePath(t *testing.T) {
 	}
 	if ledgerCorruptParses() != 1 {
 		t.Fatalf("unchanged file re-parsed from the probe path: %d", ledgerCorruptParses())
+	}
+}
+
+// The door is keyed by EIGHT_HOME AND the listen port (sibling-1 #11140): two
+// collectors under one home (the :7199 fleet-ci smoke beside the :7070 hub)
+// get two doors, and the watch probes the door of the address it supervises,
+// so the smoke can never answer for a dead hub.
+func TestReadySockPathKeyedByListen(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	t.Setenv("EIGHT_READY_SOCK", "")
+	hub, smoke := readySockPath(":7070"), readySockPath("127.0.0.1:7199")
+	if hub == smoke {
+		t.Fatalf("two listen addrs share one door: %s", hub)
+	}
+	if filepath.Base(hub) != "ready-7070.sock" || filepath.Base(smoke) != "ready-7199.sock" {
+		t.Fatalf("door names: %s %s", hub, smoke)
+	}
+	if filepath.Dir(hub) != eightHome() {
+		t.Fatalf("door not under EIGHT_HOME: %s", hub)
+	}
+	// ":7070" and "127.0.0.1:7070" (how the watch spells the same collector) agree
+	if readySockPath(":7070") != readySockPath("127.0.0.1:7070") {
+		t.Fatalf("listen and probe spellings disagree")
+	}
+	if readySockPath("") == "" || filepath.Base(readySockPath("")) != "ready-7070.sock" {
+		t.Fatalf("empty listen must fall back to the default port's door")
 	}
 }

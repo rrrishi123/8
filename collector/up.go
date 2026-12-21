@@ -216,7 +216,7 @@ func readyAddr(addr string) bool {
 // else a short reason, so the watch can LOG every miss with what it saw.
 func readyProbe(addr string) (bool, string, time.Duration) {
 	t0 := time.Now()
-	if sock := readySockPath(); sock != "" {
+	if sock := readySockPath(addr); sock != "" { // the door of THIS addr's collector, never another's under the same home
 		if _, err := os.Stat(sock); err == nil {
 			resp, err := unixClient(sock, 2*time.Second).Get("http://ready/ready")
 			if err == nil {
