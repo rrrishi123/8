@@ -194,20 +194,38 @@ func tailNorm(path string) string {
 	norm := normAlnum(string(buf))
 	tailMu.Lock()
 	tailReads++
+	if old, ok := tailCache[path]; ok {
+		tailBytesHeld -= len(old.norm)
+	}
 	tailCache[path] = tailRec{size: fi.Size(), mod: fi.ModTime(), norm: norm, at: time.Now()}
-	if len(tailCache) > 256 { // bounded: drop the least recently used entries
+	tailBytesHeld += len(norm)
+	// bounded by BYTES, not entries (pmf #11107): evict least-recently-used
+	// tails until the memo fits its budget — the entry just added stays.
+	for tailBytesHeld > tailBudget && len(tailCache) > 1 {
 		var oldest string
 		var oldestAt time.Time
 		for p, r := range tailCache {
-			if oldest == "" || r.at.Before(oldestAt) {
+			if p != path && (oldest == "" || r.at.Before(oldestAt)) {
 				oldest, oldestAt = p, r.at
 			}
 		}
+		if oldest == "" {
+			break
+		}
+		tailBytesHeld -= len(tailCache[oldest].norm)
 		delete(tailCache, oldest)
 	}
 	tailMu.Unlock()
 	return norm
 }
+
+// tailBudget — the most normalised tail text the memo may hold (64MB: ~60
+// live transcripts at the 1MB cap; today's dirs need 30-60MB). A var so a
+// test can shrink it.
+var (
+	tailBudget    = 64 << 20
+	tailBytesHeld int
+)
 
 // ── pane -> transcript memo ─────────────────────────────────────────────────
 
@@ -257,7 +275,7 @@ func paneRootsReset() {
 	pcAt, pcDir = map[string]time.Time{}, map[string]string{}
 	pcMu.Unlock()
 	tailMu.Lock()
-	tailCache, tailReads = map[string]tailRec{}, 0
+	tailCache, tailReads, tailBytesHeld = map[string]tailRec{}, 0, 0
 	tailMu.Unlock()
 	ptMu.Lock()
 	ptCache = map[string]ptRec{}

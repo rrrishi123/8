@@ -176,3 +176,45 @@ esac
 		t.Fatalf("memoised pane re-walked the directory: %d -> %d", before, tailReadCount())
 	}
 }
+
+// The tail memo is bounded by BYTES (pmf #11107): with a small budget, adding
+// tails evicts the least recently used ones; the newest always stays.
+func TestTailNormByteBudgetEvictsLRU(t *testing.T) {
+	paneRootsReset()
+	old := tailBudget
+	tailBudget = 3000 // bytes of normalised text
+	t.Cleanup(func() { tailBudget = old; paneRootsReset() })
+	dir := t.TempDir()
+	mk := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, bytes.Repeat([]byte("a"), 1500), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b, c := mk("a.jsonl"), mk("b.jsonl"), mk("c.jsonl")
+	tailNorm(a)
+	tailNorm(b) // 3000 held: at budget
+	tailNorm(a) // touch a: b is now least recently used
+	tailNorm(c) // 4500 > budget -> evict b, keep a and c
+	tailMu.Lock()
+	_, hasA := tailCache[a]
+	_, hasB := tailCache[b]
+	_, hasC := tailCache[c]
+	held := tailBytesHeld
+	tailMu.Unlock()
+	if !hasA || hasB || !hasC || held != 3000 {
+		t.Fatalf("eviction: a=%v b=%v c=%v held=%d", hasA, hasB, hasC, held)
+	}
+	// re-reading the evicted one costs a read, the kept ones do not
+	before := tailReadCount()
+	tailNorm(a)
+	tailNorm(c)
+	if tailReadCount() != before {
+		t.Fatalf("kept tails were re-read")
+	}
+	tailNorm(b)
+	if tailReadCount() != before+1 {
+		t.Fatalf("evicted tail not re-read exactly once")
+	}
+}
