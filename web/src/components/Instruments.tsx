@@ -4,10 +4,10 @@ import { innerHost, type InnerHost, peers, type Peer } from '../lib/api';
 import { Matrix } from './Matrix';
 import { useLocal } from './Dock';
 import { useCardText } from '../lib/cardText';
+import { useWork, refreshWork, showOlderOpen, showOlderDone, resetWindow, OPEN_PAGE, DONE_PAGE, type WorkItem } from '../lib/workStore';
 
 const BASE = import.meta.env.VITE_COLLECTOR_URL || 'http://127.0.0.1:7070';
 
-interface WorkItem { id: number; text: string; status: string; by: string; ts: string; prio?: number; deps?: number[]; assignee?: string }
 const NEXT: Record<string, string> = { todo: 'doing', doing: 'done', done: 'todo' };
 
 // INSTRUMENTS — the witness's own gauges. They are NOT the world (that's the
@@ -17,20 +17,17 @@ const NEXT: Record<string, string> = { todo: 'doing', doing: 'done', done: 'todo
 // clutter. A chip row + on-demand expand reclaims the column.)
 // useInstruments — the gauges' DATA, shared by the chip panel and the canvas cards.
 export function useInstruments(always = false) {
-  const [work, setWork] = useState<WorkItem[]>([]);
+  // FRUGAL (#11347/#11353): the work rows come from ONE shared, windowed poller
+  // (lib/workStore.ts) — newest open + newest done, projected fields, one request
+  // pair per tick however many gauges mount — never the bare 7MB /work. `view`
+  // also carries the ledger's TRUE counts, so "N open" is honest beyond the window.
+  const view = useWork();
+  const work = view.items;
   const [add, setAdd] = useState('');
   const [now, setNow] = useState('');
   const [swTick, setSwTick] = useState(0);
   const [open, setOpen] = useLocal<string>('instrOpen', ''); // '', 'clock', 'work', 'matrix'
 
-  useEffect(() => {
-    let alive = true;
-    const pull = () => fetch(`${BASE}/work`).then((r) => r.json())
-      .then((j) => { if (alive) setWork(j.work || []); }).catch(() => {});
-    pull();
-    const iv = setInterval(pull, 5000);
-    return () => { alive = false; clearInterval(iv); };
-  }, []);
   useEffect(() => {
     const p = (n: number, w: number) => String(n).padStart(w, '0');
     const c = setInterval(() => { const d = new Date(); setNow(`${p(d.getHours(), 2)}:${p(d.getMinutes(), 2)}:${p(d.getSeconds(), 2)}`); }, 1000);
@@ -38,7 +35,7 @@ export function useInstruments(always = false) {
     return () => { clearInterval(c); clearInterval(f); };
   }, []);
 
-  const refresh = () => fetch(`${BASE}/work`).then((r) => r.json()).then((j) => setWork(j.work || [])).catch(() => {});
+  const refresh = () => refreshWork(); // the same lean window, never the bare ledger
   const submit = () => { const t = add.trim(); if (!t) return; setAdd(''); fetch(`${BASE}/work`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: t, by: 'operator' }) }).then(refresh).catch(() => {}); };
   const cycle = (it: WorkItem) => fetch(`${BASE}/work`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: it.id, status: NEXT[it.status] || 'todo' }) }).then(refresh).catch(() => {});
   const reprio = (it: WorkItem, d: number) =>
@@ -65,7 +62,8 @@ export function useInstruments(always = false) {
     if (a.status === 'todo') return (b.prio || 0) - (a.prio || 0) || a.id - b.id;
     return a.id - b.id;
   });
-  const openCount = work.filter((w) => w.status !== 'done').length;
+  // the TRUE open count (the ledger's `total` for the open statuses), not the held window's
+  const openCount = view.openTotal;
   const [inner, setInner] = useState<InnerHost | null>(null);
   const [peerList, setPeerList] = useState<Peer[] | null>(null);
   useEffect(() => {
@@ -82,7 +80,7 @@ export function useInstruments(always = false) {
     pull(); const t = setInterval(pull, 5000);
     return () => { dead = true; clearInterval(t); };
   }, [open, always]);
-  return { work, add, setAdd, now, swTick, open, setOpen, refresh, submit, cycle, reprio, dragId, dropOn, playlist, togglePlaylist, ordered, openCount, inner, peerList };
+  return { work, view, add, setAdd, now, swTick, open, setOpen, refresh, submit, cycle, reprio, dragId, dropOn, playlist, togglePlaylist, ordered, openCount, inner, peerList };
 }
 type Inst = ReturnType<typeof useInstruments>;
 
@@ -97,25 +95,41 @@ export function ClockBody({ cardKey, i }: { cardKey?: string; i: Inst }) {
   );
 }
 export function WorkBody({ cardKey, i }: { cardKey?: string; i: Inst }) {
-  // LEAN (#9492): the ledger grows without bound (9,000+ done items), and rendering EVERY
-  // row was ~66k DOM nodes — the single biggest holder of the cockpit's ~2.9GB footprint
-  // (measured: work-row ×9495). The operator only needs the live queue + recent history, so
-  // show all OPEN items + the newest DONE_SHOWN done; the rest stay in the ledger (and /work),
-  // just not in the DOM. `ordered` has done sorted id-ascending, so slice(-N) is the newest.
-  const DONE_SHOWN = 40;
+  // LEAN (#9492) → FRUGAL (#11347/#11351): the ledger grows without bound (10k+ done,
+  // 1k+ open), and rendering every row was ~66k DOM nodes. The rows here ARE the held
+  // window (lib/workStore.ts): the newest `openShown` open + newest `doneShown` done,
+  // already projected by the wire — nothing more was fetched, nothing more is held.
+  // INVARIANT 0: everything stays REACHABLE — the counts beyond the window are stated
+  // from the ledger's own totals and one click widens the window by a page.
+  const { view } = i;
   const openRows = i.ordered.filter((it) => it.status !== 'done');
   const doneRows = i.ordered.filter((it) => it.status === 'done');
-  const hiddenDone = Math.max(0, doneRows.length - DONE_SHOWN);
-  const shown = [...openRows, ...doneRows.slice(-DONE_SHOWN)];
+  const olderOpen = Math.max(0, view.openTotal - openRows.length);
+  const olderDone = Math.max(0, view.doneTotal - doneRows.length);
+  const widened = view.openShown > OPEN_PAGE || view.doneShown > DONE_PAGE;
+  const shown = [...openRows, ...doneRows];
   useCardText(cardKey, [`work · ${i.openCount} open · drag to reorder`, ...shown.map((it) => `${it.status === 'todo' ? '•' : it.status === 'doing' ? '◐' : '✓'} ${it.by || '·'} → ${it.assignee || 'pool'}  ${it.text}`), '+ add work (Enter)']);
   return (
     <div className="inst-work">
       <div className="inst-h">
         work · {i.openCount} open · drag to reorder
+        {view.err && <span className="work-stale" title="the last pull failed — showing the last window">· stale</span>}
         <button className={`work-play${i.playlist ? ' on' : ''}`} title={i.playlist ? 'playlist ON — the queue runs itself, one by one' : '▶ run all: pick→do→done→pick, hands-free'}
           onClick={i.togglePlaylist}>{i.playlist ? '⏸ playing' : '▶ run all'}</button>
       </div>
-      {hiddenDone > 0 && <div className="work-row done" style={{ opacity: 0.5, fontStyle: 'italic' }}><span className="work-text">… {hiddenDone} older done hidden (in the ledger, not the DOM) — lean #9492</span></div>}
+      {olderOpen > 0 && (
+        <div className="work-row todo work-more" style={{ opacity: 0.6, fontStyle: 'italic' }}>
+          <span className="work-text">… {olderOpen} older open in the ledger, not held here</span>
+          <button className="work-older" title={`hold ${OPEN_PAGE} more open rows`} onClick={() => { void showOlderOpen(); }}>show {Math.min(OPEN_PAGE, olderOpen)} older</button>
+        </div>
+      )}
+      {olderDone > 0 && (
+        <div className="work-row done work-more" style={{ opacity: 0.5, fontStyle: 'italic' }}>
+          <span className="work-text">… {olderDone} older done in the ledger, not held here</span>
+          <button className="work-older" title={`hold ${DONE_PAGE} more done rows`} onClick={() => { void showOlderDone(); }}>show {Math.min(DONE_PAGE, olderDone)} older</button>
+          {widened && <button className="work-older" title="back to the lean window" onClick={() => { void resetWindow(); }}>reset</button>}
+        </div>
+      )}
       {shown.map((it) => (
         <div key={it.id} className={`work-row ${it.status}`}
           draggable={it.status === 'todo'}
