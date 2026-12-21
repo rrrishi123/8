@@ -4801,13 +4801,24 @@ func auth(token string, h http.Handler) http.Handler {
 
 // cors lets the cockpit (another origin) read /feed and drive /run, /fetch.
 // Origin is SCOPED when an allowlist is set: only matching origins are reflected
-// (no blanket "*" once you care). Empty allowlist = "*" (local-dev fallback).
-func cors(allow map[string]bool, h http.Handler) http.Handler {
+// (no blanket "*" once you care). Empty allowlist = "*" for READS (local-dev
+// fallback, dashboards from any origin keep working) — but a WRITE preflight
+// (Access-Control-Request-Method other than GET/HEAD) is reflected only for a
+// cockpit origin (origin_rail.go, higgs #11100): the browser then never sends
+// a foreign page's POST, and originRail refuses one that arrives anyway.
+func cors(allow, cockpit map[string]bool, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if len(allow) == 0 {
+		wantsWrite := r.Method == http.MethodOptions && writeMethod(r.Header.Get("Access-Control-Request-Method"))
+		switch {
+		case len(allow) == 0 && wantsWrite:
+			if origin != "" && cockpit[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Add("Vary", "Origin")
+			}
+		case len(allow) == 0:
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if origin != "" && allow[origin] {
+		case origin != "" && allow[origin]:
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 		}
@@ -5081,13 +5092,23 @@ func main() {
 	if len(allow) > 0 {
 		originState = *origins
 	}
-	log.Printf("collector: %d session(s), serving on %s — auth %s, cors origins %s", len(brokers), *listen, authState, originState)
+	// origin_rail.go (higgs #11100): the browser origins that may WRITE here —
+	// the allowlist when set, else the local cockpit + this hub's own origins.
+	cockpit := cockpitOrigins(allow, *listen)
+	cockpitList := make([]string, 0, len(cockpit))
+	for o := range cockpit {
+		cockpitList = append(cockpitList, o)
+	}
+	sort.Strings(cockpitList)
+	log.Printf("collector: %d session(s), serving on %s — auth %s, cors origins %s (reads), write origins %s", len(brokers), *listen, authState, originState, strings.Join(cockpitList, ","))
 	// BIND-RETRY (#18, 2026-08-11): a redeploy (kill old → start new) can race the
 	// OS releasing the port, so a plain ListenAndServe would exit 'address already
 	// in use' and leave a ~3s gap until the watchdog revived it. Retry the bind for
 	// ~3s first; the old process's TIME_WAIT clears well within that, so deploys are
 	// seamless instead of a blip. (The audit's closest-to-broken finding.)
-	handler := cors(allow, auth(*token, witnessEvery(mux))) // #616: receipts on everything
+	// originRail sits INSIDE the witness: a foreign page's write is a witnessed
+	// act that is then refused with its rail named — seen, not hidden.
+	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, mux)))) // #616: receipts on everything
 	var ln net.Listener
 	var lerr error
 	for i := 0; i < 30; i++ {
