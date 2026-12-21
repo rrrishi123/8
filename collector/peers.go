@@ -43,7 +43,15 @@ type peer struct {
 	Panes     json.RawMessage `json:"panes,omitempty"`   // fleet_panes.go: the host's bounded pane organ (#11371 (6)) — merged like manifest/budget
 	Addr      string          `json:"addr,omitempty"`    // the peer's collector base URL (from its beat's source IP), for a cross-host budget poke — the per-peer refresh
 	Results   []relayResult   `json:"results,omitempty"` // #1267: results of relay commands this peer pulled last beat and ran locally
-	lastBeat  time.Time
+	// Proven — did this beat arrive through auth() with the hub's token? On a
+	// tokened hub every POST /peers has been judged by the time it is here, so
+	// the lane is PROVEN; on a tokenless hub (today's default) any tailnet source
+	// may beat as any host, so the lane is UNVERIFIED (higgs, ledger #11410: a
+	// forged beat can advertise plausible tabs and panes, and a prompt typed into
+	// such a row is handed to whoever beats as that host). Set by the hub, never
+	// read from the body: a beater cannot declare itself proven.
+	Proven   bool `json:"proven"`
+	lastBeat time.Time
 	// per-organ freshness, so a merged card ages a dead contributor's organ out
 	// instead of lingering forever (see the merge in handlePeers).
 	manifestAt time.Time
@@ -110,6 +118,7 @@ func (c *collector) handlePeers(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		p.At = now.UTC().Format(time.RFC3339)
 		p.lastBeat = now
+		p.Proven = hubAuthOn // the hub's judgement, overriding anything the body claimed (see the field)
 		if p.Actor == "" {
 			p.Actor = r.Header.Get("X-8-Actor")
 		}

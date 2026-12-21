@@ -150,6 +150,9 @@ func TestFleetPanes_MergeCarryForwardAndQualifiedIds(t *testing.T) {
 	if !ok || !ph.PanesOrgan || ph.Stale || ph.Total != 2 || len(ph.Panes) != 2 || ph.Build != "b4867b9" {
 		t.Fatalf("remote lane: %+v", ph)
 	}
+	if ph.Proven || !local.Proven { // this test runs on a tokenless hub: remote lanes are UNVERIFIED, the local lane is its own tmux
+		t.Fatalf("proven on a tokenless hub: remote=%v local=%v", ph.Proven, local.Proven)
+	}
 	if ph.Panes[0].ID != "peerhost/fedB/%7" || ph.Panes[1].ID != "peerhost/%3" {
 		t.Fatalf("remote ids are host-qualified as listed: %+v", ph.Panes)
 	}
@@ -245,5 +248,78 @@ func TestPeerHeartbeat_CarriesPanesOrgan(t *testing.T) {
 		if strings.HasPrefix(fp.Title, "/") || len(fp.UUID8) > 8 {
 			t.Fatalf("row leaks: %+v", fp)
 		}
+	}
+}
+
+// A lane is PROVEN only when the hub's token judged its beat (peers.go
+// peer.Proven). The body cannot claim it: a beat that says "proven":true on a
+// tokenless hub is still UNVERIFIED on /peers and on /panes/fleet; when the hub
+// carries a token, auth() has judged every beat that reaches handlePeers, so
+// the same beat is proven. The local lane is always proven (its own tmux).
+func TestFleetPanes_ProvenFollowsTheHubTokenNotTheBody(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	withSockets(t, []tmuxSock{{Name: "nosuch", Path: filepath.Join(t.TempDir(), "nosuch")}})
+	oldAuth := hubAuthOn
+	t.Cleanup(func() { hubAuthOn = oldAuth })
+	peerMu.Lock()
+	previous := peers
+	peers = map[string]*peer{}
+	peerMu.Unlock()
+	t.Cleanup(func() {
+		peerMu.Lock()
+		peers = previous
+		peerMu.Unlock()
+	})
+	c := newCollector(nil)
+	beat := func() {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/peers", strings.NewReader(`{"host":"claimant","proven":true,"panes":{"total":1,"panes":[{"id":"%1","cmd":"claude"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "100.64.0.9:40000" // a tailnet-shaped source
+		rec := httptest.NewRecorder()
+		c.handlePeers(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /peers %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	read := func() (roster bool, lane bool, local bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c.handlePeers(rec, httptest.NewRequest(http.MethodGet, "/peers", nil))
+		var r struct {
+			Peers []struct {
+				Host   string `json:"host"`
+				Proven bool   `json:"proven"`
+			} `json:"peers"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil || len(r.Peers) != 1 || r.Peers[0].Host != "claimant" {
+			t.Fatalf("roster: %v %s", err, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		c.handleFleetPanes(rec, httptest.NewRequest(http.MethodGet, "/panes/fleet", nil))
+		var f struct {
+			Hosts []fleetHost `json:"hosts"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &f); err != nil || len(f.Hosts) != 2 {
+			t.Fatalf("fleet: %v %s", err, rec.Body.String())
+		}
+		for _, h := range f.Hosts {
+			if h.Local {
+				local = h.Proven
+			} else {
+				lane = h.Proven
+			}
+		}
+		return r.Peers[0].Proven, lane, local
+	}
+	hubAuthOn = false // today's default: the claim in the body is ignored, the lane is UNVERIFIED
+	beat()
+	if roster, lane, local := read(); roster || lane || !local {
+		t.Fatalf("tokenless hub: roster=%v lane=%v local=%v, want false false true", roster, lane, local)
+	}
+	hubAuthOn = true // a tokened hub: auth() judged the beat before it reached handlePeers
+	beat()
+	if roster, lane, local := read(); !roster || !lane || !local {
+		t.Fatalf("tokened hub: roster=%v lane=%v local=%v, want true true true", roster, lane, local)
 	}
 }
