@@ -4809,15 +4809,21 @@ func auth(token string, h http.Handler) http.Handler {
 func cors(allow, cockpit map[string]bool, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
+		// What a page from another origin may READ cross-origin with "*":
+		// only the public read set (origin_rail.go publicReadPaths). A write
+		// preflight, an action path, or any other read is reflected for a
+		// cockpit origin only (higgs #11126 (1): /tmuxpane etc. are
+		// confidential; sibling-1 #11127: GET action paths are keyboards).
 		wantsWrite := r.Method == http.MethodOptions && writeMethod(r.Header.Get("Access-Control-Request-Method"))
+		openRead := !wantsWrite && !actionPaths[r.URL.Path] && publicReadPaths[r.URL.Path]
 		switch {
-		case len(allow) == 0 && wantsWrite:
+		case len(allow) == 0 && openRead:
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		case len(allow) == 0:
 			if origin != "" && cockpit[origin] {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Add("Vary", "Origin")
 			}
-		case len(allow) == 0:
-			w.Header().Set("Access-Control-Allow-Origin", "*")
 		case origin != "" && allow[origin]:
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")

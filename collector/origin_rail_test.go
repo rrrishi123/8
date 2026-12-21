@@ -119,19 +119,35 @@ func TestCorsScopesWritePreflightKeepsReadsOpen(t *testing.T) {
 	if got := preflight("http://localhost:8088", "POST"); got != "http://localhost:8088" {
 		t.Fatalf("cockpit write preflight: %q", got)
 	}
-	// reads stay open cross-origin by default, exactly as before (dashboards)
-	if got := preflight("https://evil.example", "GET"); got != "*" {
-		t.Fatalf("read preflight narrowed: %q", got)
+	// the PUBLIC read set stays open cross-origin by default (fleet.html on
+	// other hosts); every other read is reflected for the cockpit only
+	// (higgs #11126 (1): /tmuxpane, /work, /social carry confidential text)
+	get := func(path, origin string) string {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set("Origin", origin)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Access-Control-Allow-Origin")
 	}
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/social", nil)
-	req.Header.Set("Origin", "https://dash.example")
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"/health", "/budget", "/nodes", "/hostres", "/container", "/peers", "/ready"} {
+		if got := get(p, "https://dash.example"); got != "*" {
+			t.Fatalf("public read %s lost its open CORS: %q", p, got)
+		}
 	}
-	resp.Body.Close()
-	if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("plain GET lost its open CORS: %q", resp.Header.Get("Access-Control-Allow-Origin"))
+	for _, p := range []string{"/social", "/work", "/tmuxpane", "/tmuxsummary", "/attention", "/identity", "/panes", "/db", "/manifest"} {
+		if got := get(p, "https://dash.example"); got != "" {
+			t.Fatalf("confidential read %s reflected a stranger: %q", p, got)
+		}
+		if got := get(p, "http://localhost:8088"); got != "http://localhost:8088" {
+			t.Fatalf("confidential read %s not reflected for the cockpit: %q", p, got)
+		}
+	}
+	// a non-public read preflight is never "*"
+	if got := preflight("https://evil.example", "GET"); got != "" {
+		t.Fatalf("non-public read preflight reflected a stranger: %q", got)
 	}
 	// with an explicit allowlist, nothing is "*" — the pre-existing scoped mode
 	strict := httptest.NewServer(cors(map[string]bool{"https://cockpit.example": true}, cockpitOrigins(map[string]bool{"https://cockpit.example": true}, ":7070"), inner))
@@ -233,5 +249,76 @@ func TestOriginForeignElevenOriginTable(t *testing.T) {
 		if got := originForeign(r.origin, ck); got != r.want {
 			t.Fatalf("originForeign(%q) = %v, want %v", r.origin, got, r.want)
 		}
+	}
+}
+
+// GET KEYBOARDS (sibling-1 #11127, higgs #11126 (2)): an <img src> or a
+// navigation carries NO Origin, so the Origin rule cannot see it — the action
+// paths are therefore railed for EVERY method, and the browser's own Fetch
+// Metadata (sent on every request by Chromium and Firefox, loopback included)
+// tells the non-fetch shapes apart. curl and the wire send no Sec-Fetch-* and
+// pass; the cockpit's fetch() passes; every browser shape that is not the
+// cockpit's fetch is refused, nothing runs.
+func TestOriginRailGuardsActionPathsForEveryMethod(t *testing.T) {
+	ck := cockpitOrigins(map[string]bool{}, ":7070")
+	hit := map[string]int{}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit[r.URL.Path]++; w.WriteHeader(200) })
+	srv := httptest.NewServer(originRail(ck, inner))
+	defer srv.Close()
+	get := func(path string, hdr map[string]string) int {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path+"?pane=%25999999&keys=x&enter=1", nil)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	actions := []string{"/tmuxsend", "/panes/tap", "/act", "/work/next", "/work/playlist", "/daemonsignal", "/adapters/fire", "/nvimopen", "/dedup", "/matrix", "/sessions"}
+	browserShapes := []map[string]string{
+		{"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Dest": "image"}, // <img> from a page on another local port
+		{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document"},
+		{"Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+		{"Origin": "https://evil.example"}, // a browser without Fetch Metadata still sends Origin on fetch
+		{"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site"},
+	}
+	for _, p := range actions {
+		for i, h := range browserShapes {
+			if code := get(p, h); code != 403 || hit[p] != 0 {
+				t.Fatalf("%s browser shape %d: code %d, handler hits %d", p, i, code, hit[p])
+			}
+		}
+		// curl / the wire: no Fetch Metadata, no Origin -> the actor rails judge it
+		if code := get(p, nil); code != 200 || hit[p] != 1 {
+			t.Fatalf("%s from curl: code %d hits %d", p, code, hit[p])
+		}
+		// the cockpit's own fetch()
+		if code := get(p, map[string]string{"Origin": "http://localhost:8088", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-site"}); code != 200 || hit[p] != 2 {
+			t.Fatalf("%s from the cockpit fetch: code %d hits %d", p, code, hit[p])
+		}
+	}
+	// a plain READ outside the action list passes the rail even from a
+	// cross-site page — cors() decides what that page may read of it
+	if code := get("/social", map[string]string{"Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}); code != 200 {
+		t.Fatalf("non-action read refused at the rail: %d", code)
+	}
+	// websocket upgrades to non-action paths (the feed) are not refused here
+	if code := get("/feed", map[string]string{"Sec-Fetch-Mode": "websocket", "Sec-Fetch-Site": "same-site"}); code != 200 {
+		t.Fatalf("feed websocket shape refused: %d", code)
+	}
+}
+
+// /tmuxsend is POST-only now: the one keyboard nothing in the cockpit or the
+// wire calls with GET, so a GET — from anywhere, Fetch Metadata or not — does
+// not type.
+func TestTmuxSendIsPostOnly(t *testing.T) {
+	c := &collector{}
+	rec := httptest.NewRecorder()
+	c.handleTmuxSend(rec, httptest.NewRequest(http.MethodGet, "/tmuxsend?pane=%25999999&keys=x&enter=1", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /tmuxsend -> %d, want 405", rec.Code)
 	}
 }
