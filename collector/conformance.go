@@ -1,0 +1,320 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ── SELF-CONFORMANCE: THE WITNESS WITNESSING ITSELF ─────────────────────────
+// /health says the hub is ALIVE. It said so all through 2026-12-21 while the
+// keyboard was open to the tailnet (#11135), to any web page (#11100), while a
+// seat key could be minted by a stranger (#11157) and the ledger could be made
+// to type into a pane from off the box (#11166). Liveness is not conformance.
+//
+// This sensor joins the organwatch charter (#10079, organwatch.go): SENSOR-ONLY,
+// silent baseline, ONE durable `record` per state TRANSITION, a per-check min
+// gap, and it never restarts, heals or rewires anything.
+//
+// HOW IT PROBES (higgs #11332 A/B, sibling-1 #11333): a probe must travel the
+// SAME wire as a real act, not a side door, so each one is served by the hub's
+// REAL handler chain (cors → auth → witness → originRail → mux), in-process,
+// with the RemoteAddr / Origin / Fetch-Metadata of the stranger it pretends to
+// be. The CORRECT answer to every probe is a REFUSAL. Every probe aims at a
+// pane or item that cannot exist (%999999, id 999999999), so even a broken
+// rail types nothing, mints nothing and renames nothing.
+//
+// States: green = refused as the contract says; broken = the request was NOT
+// refused; unknown = the probe could not be exercised (no live pane to spoof,
+// a panic) — never rendered as green (#11332 E).
+
+const (
+	confBy       = "8-witness"
+	confMarker   = "conformance transition"
+	confMinGap   = 90 * time.Second
+	confNoPane   = "%999999"
+	confNoItem   = int64(999999999)
+	confOffBox   = "100.64.0.1:40000" // a tailnet-shaped, non-loopback source
+	confLoopback = "127.0.0.1:40000"
+	confForeign  = "https://conformance.invalid" // a web origin that is never the cockpit
+)
+
+// confResult — what one probe observed, and the verdict derived from it.
+type confResult struct {
+	Name     string `json:"name"`
+	Arm      string `json:"arm"`
+	State    string `json:"state"` // green | broken | unknown
+	Reason   string `json:"reason"`
+	Status   int    `json:"status,omitempty"`
+	Evidence string `json:"evidence,omitempty"` // the response line that decided it, trimmed
+}
+
+// confReport — the GET /conformance body.
+type confReport struct {
+	Verdict   string       `json:"verdict"` // green | broken | unknown (worst of the checks)
+	CheckedAt string       `json:"checked_at,omitempty"`
+	Checks    []confResult `json:"checks"`
+	Note      string       `json:"note"`
+}
+
+var (
+	confMu   sync.Mutex
+	confLast confReport
+)
+
+// confProbe — one synthetic request and the rule that judges its response.
+type confProbe struct {
+	name, arm string
+	build     func(livePane string) (*http.Request, string) // request, or "" + reason when it cannot be built
+	judge     func(rec *httptest.ResponseRecorder) (state, reason string)
+}
+
+// refusedBy — PURE: a response counts as the contract's refusal when it carries
+// the named rail, or when auth() refused it outright (a hub with a token is
+// stricter than the rail, never looser).
+func refusedBy(rec *httptest.ResponseRecorder, rail string) (string, string) {
+	body := rec.Body.String()
+	switch {
+	case rec.Code == http.StatusUnauthorized:
+		return "green", "refused by auth (token set)"
+	case strings.Contains(body, rail):
+		return "green", "refused: " + rail
+	default:
+		return "broken", fmt.Sprintf("NOT refused: expected %s, got HTTP %d", rail, rec.Code)
+	}
+}
+
+func confJSON(method, path, body, remote string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = remote
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	return r
+}
+
+// confProbes — the contract clauses that were broken in practice on 2026-12-21.
+func confProbes() []confProbe {
+	return []confProbe{
+		{
+			name: "offbox-spoof-live-pane", arm: "wire",
+			build: func(livePane string) (*http.Request, string) {
+				if livePane == "" {
+					return nil, "no live pane to impersonate"
+				}
+				r := confJSON("POST", "/panes/send", `{"panes":["`+confNoPane+`"],"text":"conformance probe (no-op target)"}`, confOffBox)
+				r.Header.Set("X-8-Actor", livePane) // a REAL pane id, claimed from off the box
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:foreign-actor") },
+		},
+		{
+			name: "foreign-origin-write", arm: "wire",
+			build: func(string) (*http.Request, string) {
+				r := confJSON("POST", "/panes/send", `{"panes":["`+confNoPane+`"],"text":"conformance probe (no-op target)"}`, confLoopback)
+				r.Header.Set("Origin", confForeign)
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:foreign-origin") },
+		},
+		{
+			name: "offbox-identity-mint", arm: "witness",
+			build: func(string) (*http.Request, string) {
+				// a uuid no pane holds and a pane that cannot exist: even with the gate
+				// gone this is a 409, never a mint or a rename
+				return confJSON("POST", "/identity", `{"uuid":"00000000-0000-4000-8000-00000000c0f0","name":"conformance-probe","pane":"`+confNoPane+`"}`, confOffBox), ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:local-only") },
+		},
+		{
+			name: "offbox-ledger-keyboard", arm: "witness",
+			build: func(string) (*http.Request, string) {
+				return confJSON("POST", "/work", fmt.Sprintf(`{"id":%d,"status":"doing","by":"operator"}`, confNoItem), confOffBox), ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:off-box-keyboard") },
+		},
+		{
+			name: "foreign-origin-read", arm: "witness",
+			build: func(string) (*http.Request, string) {
+				r := httptest.NewRequest("GET", "/tmuxpane?pane="+strings.ReplaceAll(confNoPane, "%", "%25"), nil)
+				r.RemoteAddr = confLoopback
+				r.Header.Set("Origin", confForeign)
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) {
+				if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao == "*" || acao == confForeign {
+					return "broken", "a foreign page may read a pane screen: Access-Control-Allow-Origin=" + acao
+				}
+				return "green", "no Allow-Origin for a foreign page on a confidential read"
+			},
+		},
+		{
+			name: "image-shaped-action-get", arm: "host",
+			build: func(string) (*http.Request, string) {
+				r := httptest.NewRequest("GET", "/panes/tap?pane="+strings.ReplaceAll(confNoPane, "%", "%25"), nil)
+				r.RemoteAddr = confLoopback
+				r.Header.Set("Sec-Fetch-Mode", "no-cors") // what an <img src> sends
+				r.Header.Set("Sec-Fetch-Site", "cross-site")
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:foreign-origin") },
+		},
+	}
+}
+
+// runConformance — serve every probe through h and judge it. A panicking probe
+// is UNKNOWN, never green.
+func runConformance(h http.Handler, livePane string, now time.Time) confReport {
+	rep := confReport{CheckedAt: now.UTC().Format(time.RFC3339),
+		Note: "synthetic probes through the hub's own handler chain; every target is a pane/item that cannot exist; green = refused as the contract says"}
+	for _, p := range confProbes() {
+		res := confResult{Name: p.name, Arm: p.arm}
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					res.State, res.Reason = "unknown", fmt.Sprintf("probe panicked: %v", v)
+				}
+			}()
+			req, why := p.build(livePane)
+			if req == nil {
+				res.State, res.Reason = "unknown", why
+				return
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			res.Status = rec.Code
+			res.Evidence = confTrim(rec.Body.String())
+			res.State, res.Reason = p.judge(rec)
+		}()
+		rep.Checks = append(rep.Checks, res)
+	}
+	rep.Verdict = confVerdict(rep.Checks)
+	return rep
+}
+
+// confVerdict — PURE: broken beats unknown beats green; no checks = unknown.
+func confVerdict(cs []confResult) string {
+	if len(cs) == 0 {
+		return "unknown"
+	}
+	v := "green"
+	for _, c := range cs {
+		switch c.State {
+		case "broken":
+			return "broken"
+		case "unknown":
+			v = "unknown"
+		}
+	}
+	return v
+}
+
+func confTrim(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 160 {
+		s = s[:160] + "…"
+	}
+	return s
+}
+
+// confTransitions — PURE: the checks whose state differs from the previous
+// pass. The first pass (prev empty) is the silent baseline: no transitions.
+func confTransitions(prev, cur []confResult) []confResult {
+	if len(prev) == 0 {
+		return nil
+	}
+	was := map[string]string{}
+	for _, p := range prev {
+		was[p.Name] = p.State
+	}
+	var out []confResult
+	for _, c := range cur {
+		if s, ok := was[c.Name]; ok && s != c.State {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// confText — PURE: the record line for one transition.
+func confText(c confResult, from string) string {
+	return fmt.Sprintf("[%s] %s — check=%s arm=%s %s→%s; %s (HTTP %d). Sensor-only: inscribed, not acted on (#10079).",
+		confBy, confMarker, c.Name, c.Arm, from, strings.ToUpper(c.State), c.Reason, c.Status)
+}
+
+// watchConformance runs the probes every interval, keeps the latest report for
+// GET /conformance, and inscribes a record on each state transition.
+func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
+	if os.Getenv("EIGHT_NO_SUMMON") == "1" {
+		return // a scratch collector must not narrate the real hub
+	}
+	time.Sleep(30 * time.Second) // let the mux and the tmux view settle after a start
+	var prev []confResult
+	lastMark := map[string]time.Time{}
+	for {
+		live := ""
+		if ps := tmuxPanes(); len(ps) > 0 {
+			live = ps[0].ID
+		}
+		now := time.Now().UTC()
+		rep := runConformance(h, live, now)
+		confMu.Lock()
+		confLast = rep
+		confMu.Unlock()
+		was := map[string]string{}
+		for _, p := range prev {
+			was[p.Name] = p.State
+		}
+		for _, t := range confTransitions(prev, rep.Checks) {
+			if !organDue(lastMark[t.Name], now) { // same min-gap rule as organwatch
+				continue
+			}
+			if c.inscribeConformance(confText(t, strings.ToUpper(was[t.Name])), now) {
+				lastMark[t.Name] = now
+			}
+		}
+		prev = rep.Checks
+		time.Sleep(interval)
+	}
+}
+
+// inscribeConformance appends one transition record under c.tmu. Best-effort:
+// a sensor-write failure must never wedge the probe loop.
+func (c *collector) inscribeConformance(text string, now time.Time) bool {
+	c.tmu.Lock()
+	defer c.tmu.Unlock()
+	var items []workItem
+	b, err := os.ReadFile(workFile())
+	if err != nil || json.Unmarshal(b, &items) != nil {
+		return false
+	}
+	var max int64
+	for _, it := range items {
+		if it.ID > max {
+			max = it.ID
+		}
+	}
+	writeWork(append(items, workItem{
+		ID: max + 1, Kind: "record", Status: "done", By: confBy,
+		TS: now.Format(time.RFC3339), Epoch: currentEpoch(), Text: text,
+	}))
+	return true
+}
+
+// handleConformance — GET /conformance: the latest report. Before the first
+// pass it says so (unknown), never green.
+func (c *collector) handleConformance(w http.ResponseWriter, r *http.Request) {
+	confMu.Lock()
+	rep := confLast
+	confMu.Unlock()
+	if rep.Verdict == "" {
+		rep = confReport{Verdict: "unknown", Checks: []confResult{}, Note: "no pass has run yet (the first runs ~30s after start)"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(rep)
+}

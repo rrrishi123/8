@@ -5097,6 +5097,8 @@ func main() {
 `)
 	})
 	mux.HandleFunc("/health", c.handleHealth)
+	// conformance.go: is the hub FUNCTIONING per contract, not merely alive (synthetic rail probes, sensor-only)
+	mux.HandleFunc("/conformance", c.handleConformance)
 	mux.HandleFunc("/park", c.handlePark)         // manually park a tab (#7, symmetric with /wake)
 	mux.HandleFunc("/wake", c.handleWake)         // un-park a parked tab (#7 click-to-wake)
 	mux.HandleFunc("/matrix", c.handleMatrix)     // surfaces × senses coverage — the map of the unfound
@@ -5203,6 +5205,8 @@ func main() {
 	}
 	c.witnessReborn(*listen)           // a witness witnesses its own discontinuity: mark this (re)birth on the durable ledger so a restart is SEEN, not inferred
 	go c.watchOrgans(30 * time.Second) // #10079: feel the organs — TCP-probe brokers, inscribe transitions only; sensor, never actuator
+	// conformance.go: the same chain a stranger hits, probed with no-op targets; transitions only
+	go c.watchConformance(handler, 5*time.Minute)
 	go codexBudgetLoop(ctx, time.Minute)
 	// lever (a), ready.go: readiness on its own loopback-only door, so the
 	// supervisor's life-or-death probe never queues behind the public listener
