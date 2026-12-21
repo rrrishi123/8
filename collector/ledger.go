@@ -1751,18 +1751,61 @@ func durableWrite(dir, finalPath string, b []byte) error {
 	return nil
 }
 
-// ledgerCorruptState reports corruption from DISK TRUTH, re-read each call (not a
-// sticky in-memory latch): a non-empty work.json that does not parse. It is
-// self-resetting (a repaired file reports clean) and survives a restart (a corrupt
-// file on disk is still reported after the process bounces).
+// ledgerCorruptState reports corruption from DISK TRUTH: a non-empty work.json
+// that does not parse. It is self-resetting (a repaired file reports clean) and
+// survives a restart (a corrupt file on disk is still reported after the process
+// bounces). STAT-GATED (lever (a), ring #11060): the file is re-parsed only when
+// its (path, size, mtime) changed since the last verdict — every caller of
+// /health used to re-read and re-unmarshal the whole 7MB ledger, and a burst of
+// callers piled ~1GB of parses in front of the supervisor's 2s probe (#11005-
+// #11034). Disk truth is preserved: any write changes size or mtime (ns on
+// APFS/ext4), so a repair or a corruption is seen on the next call; a change
+// that lands between the stat and the read is caught on the call after.
 func ledgerCorruptState() (bool, string) {
-	b, err := os.ReadFile(workFile())
+	p := workFile()
+	fi, err := os.Stat(p)
+	if err != nil || fi.Size() == 0 {
+		return false, ""
+	}
+	lcMu.Lock()
+	defer lcMu.Unlock()
+	if lcPath == p && lcSize == fi.Size() && lcMod.Equal(fi.ModTime()) {
+		return lcCorrupt, lcWhy
+	}
+	b, err := os.ReadFile(p)
 	if err != nil || len(b) == 0 {
 		return false, ""
 	}
+	lcParses++
 	var items []workItem
+	lcCorrupt, lcWhy = false, ""
 	if json.Unmarshal(b, &items) != nil {
-		return true, fmt.Sprintf("work.json (%d bytes) does not parse", len(b))
+		lcCorrupt, lcWhy = true, fmt.Sprintf("work.json (%d bytes) does not parse", len(b))
 	}
-	return false, ""
+	lcPath, lcSize, lcMod = p, fi.Size(), fi.ModTime()
+	return lcCorrupt, lcWhy
+}
+
+var (
+	lcMu      sync.Mutex
+	lcPath    string
+	lcSize    int64
+	lcMod     time.Time
+	lcCorrupt bool
+	lcWhy     string
+	lcParses  int // how many times the ledger was actually parsed (tests)
+)
+
+// ledgerCorruptReset forgets the memo (tests, and a caller that moved EIGHT_HOME).
+func ledgerCorruptReset() {
+	lcMu.Lock()
+	lcPath, lcSize, lcMod, lcCorrupt, lcWhy, lcParses = "", 0, time.Time{}, false, "", 0
+	lcMu.Unlock()
+}
+
+// ledgerCorruptParses — the parse count since the last reset (tests).
+func ledgerCorruptParses() int {
+	lcMu.Lock()
+	defer lcMu.Unlock()
+	return lcParses
 }

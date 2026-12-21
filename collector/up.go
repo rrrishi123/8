@@ -202,13 +202,64 @@ func repoRoot() string {
 // handler blocks — so up/watch misread it as up and never revived it. Readiness
 // requires /health to actually ANSWER 200 within a short bound.
 func readyAddr(addr string) bool {
+	ready, _, _ := readyProbe(addr)
+	return ready
+}
+
+// readyProbe — lever (a) (ready.go, ring #11060): the DOOR first, TCP second.
+// A collector that opened its loopback-only readiness socket is judged there:
+// O(1) answer, no shared accept queue with the public listener, so a tailnet
+// flood or a pile of slow handlers cannot make a healthy collector look dead
+// (the Dec 16-17 kills, #11005-#11034). When the door is absent — an older
+// collector, or one that could not open it — the old TCP /health probe applies
+// unchanged. Returns (ready, how, latency): how is "unix" or "tcp" on success,
+// else a short reason, so the watch can LOG every miss with what it saw.
+func readyProbe(addr string) (bool, string, time.Duration) {
+	t0 := time.Now()
+	if sock := readySockPath(); sock != "" {
+		if _, err := os.Stat(sock); err == nil {
+			resp, err := unixClient(sock, 2*time.Second).Get("http://ready/ready")
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == 200 {
+					return true, "unix", time.Since(t0)
+				}
+				return false, fmt.Sprintf("unix /ready HTTP %d", resp.StatusCode), time.Since(t0)
+			}
+			// the socket file exists but nobody answers: a dead collector left it
+			// behind, or a wedged one — fall through to TCP so an answer there
+			// still counts, and name both failures if that fails too.
+			t1 := time.Now()
+			if ok, code, terr := tcpHealth(addr); ok {
+				return true, "tcp", time.Since(t0)
+			} else if terr != nil {
+				return false, fmt.Sprintf("unix %v; tcp %v (%s)", err, terr, time.Since(t1).Round(time.Millisecond)), time.Since(t0)
+			} else {
+				return false, fmt.Sprintf("unix %v; tcp /health HTTP %d", err, code), time.Since(t0)
+			}
+		}
+	}
+	ok, code, err := tcpHealth(addr)
+	switch {
+	case ok:
+		return true, "tcp", time.Since(t0)
+	case err != nil:
+		return false, fmt.Sprintf("tcp %v", err), time.Since(t0)
+	default:
+		return false, fmt.Sprintf("tcp /health HTTP %d", code), time.Since(t0)
+	}
+}
+
+// tcpHealth — the pre-lever probe, unchanged: GET /health on the public
+// listener within 2s. (ok, status, err).
+func tcpHealth(addr string) (bool, int, error) {
 	cl := &http.Client{Timeout: 2 * time.Second}
 	resp, err := cl.Get("http://" + addr + "/health")
 	if err != nil {
-		return false
+		return false, 0, err
 	}
 	resp.Body.Close()
-	return resp.StatusCode == 200
+	return resp.StatusCode == 200, resp.StatusCode, nil
 }
 
 func runUp() {
@@ -494,7 +545,14 @@ func runWatch() {
 	for {
 		cargs := collectorArgs()
 		var verdict string
-		verdict, misses = watchDecision(readyAddr(probeAddr(cargs)), misses, procAlive(child))
+		ready, how, lat := readyProbe(probeAddr(cargs))
+		verdict, misses = watchDecision(ready, misses, procAlive(child))
+		if !ready {
+			// lever (a): every miss is LOGGED with what the probe saw, so a kill
+			// is explained by its own log line and never reconstructed from the
+			// kernel afterwards (#11028-#11034). Ready ticks stay silent.
+			fmt.Printf("  collector unready tick %d/%d (%s) — %s, %s\n", misses, watchKillAfter, verdict, how, lat.Round(time.Millisecond))
+		}
 		switch verdict {
 		case "spawn":
 			cmd := exec.Command(self, cargs...)
