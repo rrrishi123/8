@@ -1,7 +1,17 @@
 // guard — levels are pure, UNKNOWN is never green, the two signals stay apart,
 // and only SELF transitions are inscribed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { guardLevel, selfLevelOf, shouldInscribe, isSelfTab, MIN_GAP_MS, DEFAULT_SEAT_BUDGET_MB, DEFAULT_SELF_NODES, __resetGuardForTests, __probeForTests, __viewForTests } from './guard';
+import { guardLevel, selfLevelOf, shouldInscribe, isSelfTab, selfTabcostURL, MIN_GAP_MS, DEFAULT_SEAT_BUDGET_MB, DEFAULT_SELF_NODES, __resetGuardForTests, __probeForTests, __viewForTests } from './guard';
+
+describe('selfTabcostURL (pure) — ONE target, never the 8s walk', () => {
+  it('asks for our own #c= id when we have one, else our host; both go through ?url=', () => {
+    expect(selfTabcostURL('http://h:7070', 'localhost:8090', 'me1')).toBe('http://h:7070/tabcost?url=c%3Dme1');
+    expect(selfTabcostURL('http://h:7070', 'localhost:8090', '')).toBe('http://h:7070/tabcost?url=localhost%3A8090');
+  });
+  it('with no identity at all it falls back to the bare door (a hub older than #114 ignores ?url= anyway)', () => {
+    expect(selfTabcostURL('http://h:7070', '', '')).toBe('http://h:7070/tabcost');
+  });
+});
 
 describe('guardLevel (pure)', () => {
   it('maps value/budget to 0..3 at 60/80/100%', () => {
@@ -62,13 +72,22 @@ describe('probes', () => {
     vi.stubGlobal('fetch', vi.fn(async (u: string, init?: RequestInit) => {
       if (init?.method === 'POST') { posts.push(String(init.body)); return { ok: true, json: async () => ({ ok: true }) } as unknown as Response; }
       if (u.endsWith('/rss')) return { ok: true, json: async () => ({ heaviest_footprint_mb: seatFp(), renderers: [{ pid: 1, footprint_mb: seatFp() }], total_mb: seatFp() }) } as unknown as Response;
-      if (u.endsWith('/tabcost')) return { ok: true, json: async () => ({ tabs: [
+      if (u.includes('/tabcost')) { tabcostUrls.push(u); return { ok: true, json: async () => ({ tabs: [
         { url: 'http://localhost:8090/#c=other', heap_bytes: 900 * 1048576, dom_nodes: 5 }, // a sibling cockpit, heavy — must be ignored
         { url: 'http://localhost:8090/#c=me1', heap_bytes: selfHeapMB() * 1048576, dom_nodes: 1200 },
-      ] }) } as unknown as Response;
+      ] }) } as unknown as Response; }
       throw new Error('unexpected ' + u);
     }));
   }
+  const tabcostUrls: string[] = [];
+  beforeEach(() => { tabcostUrls.length = 0; });
+
+  it('the SELF probe asks /tabcost for ONE target — its own #c= id — never the bare walk', async () => {
+    stub(() => 100, () => 40, []);
+    await __probeForTests();
+    expect(tabcostUrls.length).toBe(1);
+    expect(tabcostUrls[0]).toContain('/tabcost?url=c%3Dme1');
+  });
 
   it('SEAT weather and SELF weight are separate; a heavy sibling tab does not make us "over"', async () => {
     const posts: string[] = [];

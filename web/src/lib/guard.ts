@@ -172,14 +172,27 @@ function selfIdentity(): { host: string; id: string } {
   } catch { return { host: '', id: '' }; }
 }
 
+// selfTabcostURL — PURE: ask /tabcost for ONE target, ours. The hub's walk is
+// deadline-capped (tabcost.go: 8s per pass, ~2.5s per tab on this host), so a
+// bare /tabcost measured ~3 of 41 tabs and never reached the cockpit's own row
+// — SELF read UNKNOWN forever and each poll cost the seat an 8s CDP walk
+// (sibling-1 #11504). Since #114 the hub takes ?url=<substring>: we send our
+// #c= self id when we have one (a sibling cockpit on the same host has another
+// id), else our host. A hub older than #114 ignores the parameter and returns
+// its full walk, which isSelfTab still filters — so this is safe both ways.
+export function selfTabcostURL(base: string, host: string, id: string): string {
+  const sel = id ? `c=${id}` : host;
+  return sel ? `${base}/tabcost?url=${encodeURIComponent(sel)}` : `${base}/tabcost`;
+}
+
 async function probeSelf(): Promise<void> {
   if (selfInflight) return selfInflight;
   selfInflight = (async () => {
     try {
-      const r = await fetch(`${BASE}/tabcost`);
+      const me = selfIdentity();
+      const r = await fetch(selfTabcostURL(BASE, me.host, me.id));
       if (!r.ok) throw new Error(String(r.status));
       const j = (await r.json()) as TabcostResp;
-      const me = selfIdentity();
       const row = (j.tabs || []).find((t) => isSelfTab(t.url || '', me.host, me.id));
       const heapMB = row?.heap_bytes ? Math.round(row.heap_bytes / 1048576) : 0;
       const nodes = row?.dom_nodes || 0;
