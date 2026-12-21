@@ -12,14 +12,109 @@ import (
 	"time"
 )
 
+// harnessKind — which CLI-AI a pane's current command is. PURE. The rows are
+// MEASURED comms (a tmux pane_current_command is the 15-char comm of the pane's
+// top process on macOS), one row per harness the ring has seen running:
+//
+//	claude-code  claude / claude.exe / node        (Claude Code)
+//	codex        codex                             (OpenAI Codex CLI)
+//	grok         grok / cursor-agent               (the Grok TUI; both comms show
+//	                                                "Grok … · always-approve",
+//	                                                measured 2026-12-21, #11073)
+//	antigravity  antigravity                       (Gemini-style TUI, "Gemini 4 …")
+//
+// A row makes the pane a MIND: present on /panes and /identity, counted by the
+// allocator, reachable by /panes/send. It does NOT by itself make the pane's
+// screen readable (harnessSpecs) or its transcript findable (transcriptResolvable)
+// — a kind without those is a present, mute card; guarded sends stay refused
+// (classifyScreen = "unknown") and only an operator's force reaches it.
+// grok/gemini CLIs launched under a different comm get a row when one is measured.
 func harnessKind(cmd string) string {
 	switch strings.ToLower(filepath.Base(cmd)) {
 	case "codex", "codex.exe":
 		return "codex"
 	case "claude", "claude.exe", "claude-code", "node":
 		return "claude-code"
+	case "grok", "grok.exe", "cursor-agent", "cursor-agent.exe":
+		return "grok"
+	case "antigravity", "antigravity.exe":
+		return "antigravity"
 	}
 	return ""
+}
+
+// harnessLauncher — a comm that only LAUNCHES a harness, so the harness is the
+// pane process's CHILD, not the pane command. Measured: "agent-host-2.0." (the
+// comm is truncated by the kernel) fronts grok on one server and cursor-agent on
+// another (#11073). PURE.
+func harnessLauncher(cmd string) bool {
+	return strings.HasPrefix(strings.ToLower(filepath.Base(cmd)), "agent-host")
+}
+
+// resolveLauncherCmd — the command a pane should be KNOWN by: itself, unless it
+// is a launcher whose child comm names a harness — then that child's comm. The
+// original launcher name is kept by the caller for honesty (tmuxPaneRec.Launcher).
+// PURE: the child comms are injected so this is tested without ps.
+func resolveLauncherCmd(cmd string, childComms []string) string {
+	if !harnessLauncher(cmd) {
+		return cmd
+	}
+	for _, c := range childComms {
+		if harnessKind(c) != "" {
+			return c
+		}
+	}
+	return cmd
+}
+
+// transcriptResolvable — kinds whose transcript the identity chain can actually
+// find (identity.go: claude project dirs, codex rollouts). For any other kind the
+// chain's content-scan fallback would read EVERY transcript in the pane's project
+// dir every epoch tick and never match (#11046/#11047: ~1GB per tick per pane), so
+// loops that only exist to read a transcript skip those kinds. PURE.
+func transcriptResolvable(kind string) bool {
+	return kind == "claude-code" || kind == "codex"
+}
+
+// launcherChildComms — the comms of a pane process's direct children (one pgrep,
+// one ps), cached per pane pid so the 1.5s pane loop never forks for it twice a
+// minute. Only launcher panes ask.
+var (
+	launcherMu    sync.Mutex
+	launcherCache = map[string]launcherEntry{}
+)
+
+type launcherEntry struct {
+	comms []string
+	at    time.Time
+}
+
+func launcherChildComms(panePid string) []string {
+	if panePid == "" {
+		return nil
+	}
+	launcherMu.Lock()
+	e, ok := launcherCache[panePid]
+	launcherMu.Unlock()
+	if ok && time.Since(e.at) < time.Minute {
+		return e.comms
+	}
+	var comms []string
+	if out, err := exec.Command("pgrep", "-P", panePid).Output(); err == nil {
+		if kids := strings.Fields(string(out)); len(kids) > 0 {
+			if ps, err := exec.Command("ps", "-o", "comm=", "-p", strings.Join(kids, ",")).Output(); err == nil {
+				for _, ln := range strings.Split(strings.TrimSpace(string(ps)), "\n") {
+					if c := strings.TrimSpace(ln); c != "" {
+						comms = append(comms, filepath.Base(c))
+					}
+				}
+			}
+		}
+	}
+	launcherMu.Lock()
+	launcherCache[panePid] = launcherEntry{comms: comms, at: time.Now()}
+	launcherMu.Unlock()
+	return comms
 }
 
 func paneKind(pane string) string {
