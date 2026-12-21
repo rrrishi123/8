@@ -65,15 +65,20 @@ func TestManifestIntent_PostThenDeleteRetracts(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("two intents pending, got %d", n)
 	}
-	// DELETE without an agent is refused
+	// DELETE without an agent is refused (the operator on loopback, undeclared — the
+	// off-box rail and the actor key are pinned in pend_intent_door_test.go)
 	rr := httptest.NewRecorder()
-	c.handleManifest(rr, httptest.NewRequest(http.MethodDelete, "/manifest", nil))
+	req := httptest.NewRequest(http.MethodDelete, "/manifest", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	c.handleManifest(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("DELETE without agent: %d", rr.Code)
 	}
 	// the agent retracts its own word; the other hand's intent stays
 	rr = httptest.NewRecorder()
-	c.handleManifest(rr, httptest.NewRequest(http.MethodDelete, "/manifest?agent=sibling-1+%2582", nil))
+	req = httptest.NewRequest(http.MethodDelete, "/manifest?agent=sibling-1+%2582", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	c.handleManifest(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE /manifest?agent= %d: %s", rr.Code, rr.Body.String())
 	}
