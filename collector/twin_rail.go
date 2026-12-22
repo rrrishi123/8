@@ -158,7 +158,13 @@ func twinUUIDFor(actor string, p2u map[string]string, resolve func(string) strin
 		return ""
 	}
 	if isSocketPaneID(actor) {
-		return p2u[canonPane(actor)]
+		// the field's spelling first (socket-qualified on a multi-socket witness),
+		// then the bare id — so the pure function does not depend on the process
+		// env's socket list (repos-0b #11640: a bare-keyed map missed under one)
+		if u := p2u[canonPane(actor)]; u != "" {
+			return u
+		}
+		return p2u[actor]
 	}
 	if full := fullUUIDRe.FindString(strings.ToLower(actor)); full != "" { // a whole uuid in the string: exact
 		for _, u := range p2u {
