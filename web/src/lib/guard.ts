@@ -56,7 +56,8 @@ export interface GuardView {
   seatErr: boolean;
   // SELF (this cockpit tab)
   selfKnown: boolean;
-  selfHeapMB: number;      // JS heap of this tab (0 = unknown)
+  selfHeapMB: number;      // JS heap of this tab, the INSTANT read (0 = unknown) — saws with GC
+  selfHeapFloorMB: number; // the post-collection FLOOR: min of the last FLOOR_SAMPLES reads — the working set, what the level is keyed on
   selfNodes: number;       // DOM nodes of this tab
   selfHeapBudgetMB: number;
   selfLevel: GuardLevel;   // max of heap level and nodes level
@@ -76,8 +77,25 @@ export function guardLevel(value: number, budget: number): GuardLevel {
 }
 
 // selfLevelOf — PURE: the self level is the worse of heap-vs-budget and nodes-vs-budget.
+// The heap passed in must be the FLOOR (floorOf), never the instant read.
 export function selfLevelOf(heapMB: number, nodes: number, heapBudgetMB: number, nodesBudget = DEFAULT_SELF_NODES): GuardLevel {
   return Math.max(guardLevel(heapMB, heapBudgetMB), guardLevel(nodes, nodesBudget)) as GuardLevel;
+}
+
+// THE FLOOR — the live cockpit's used JS heap read 81→119→168→78→58→98MB in 40s
+// (sibling-1 #11555): V8 fills until a collection and drops. An instant read
+// crosses 60/80/100% of the budget and falls back within seconds, so a level
+// keyed on it flaps (#11551-#11560). The post-collection FLOOR — the minimum of
+// the last FLOOR_SAMPLES reads — is the working set; a real rise shows up in
+// the floor within one window, a GC peak never does. PURE.
+export const FLOOR_SAMPLES = 4; // 2 minutes at the 30s cadence
+export function floorOf(samples: number[]): number {
+  const live = samples.filter((s) => s > 0);
+  return live.length ? Math.min(...live) : 0;
+}
+export function pushSample(samples: number[], v: number, max = FLOOR_SAMPLES): number[] {
+  const out = [...samples, v];
+  return out.length > max ? out.slice(out.length - max) : out;
 }
 
 // shouldInscribe — PURE: a transition is marked only when the level CHANGED and
@@ -86,6 +104,28 @@ export function shouldInscribe(prev: GuardLevel | null, next: GuardLevel, lastMa
   if (prev === null) return false;
   if (prev === next) return false;
   return now - lastMarkAt >= MIN_GAP_MS;
+}
+
+// CONFIRMATION (debounce) — the first live cockpit (ledger #11551-#11553) wrote
+// a record a minute: its JS heap sat on the 60% boundary and every probe that
+// crossed it was a "transition", and the very first probe (a page still
+// painting) set an 'over' baseline that the next probe "left". A level now
+// counts only when the SAME level is observed CONFIRM_PROBES times in a row;
+// the first confirmed level is the silent baseline. Flapping across a boundary
+// between two probes is not a transition — it is noise, and the tile still
+// shows the raw reading.
+export const CONFIRM_PROBES = 2;
+export interface ConfirmState { confirmed: GuardLevel | null; candidate: GuardLevel | null; seen: number }
+export const confirmInit: ConfirmState = { confirmed: null, candidate: null, seen: 0 };
+
+// confirmStep — PURE: feed one observed level; returns the next state and the
+// confirmed transition {from, to} when (and only when) one just happened.
+// from === null means the baseline was just set (silent).
+export function confirmStep(s: ConfirmState, observed: GuardLevel): { state: ConfirmState; transition: { from: GuardLevel | null; to: GuardLevel } | null } {
+  if (observed === s.confirmed) return { state: { ...s, candidate: null, seen: 0 }, transition: null };
+  const seen = s.candidate === observed ? s.seen + 1 : 1;
+  if (seen < CONFIRM_PROBES) return { state: { ...s, candidate: observed, seen }, transition: null };
+  return { state: { confirmed: observed, candidate: null, seen: 0 }, transition: { from: s.confirmed, to: observed } };
 }
 
 // isSelfTab — PURE: is this /tabcost row THIS cockpit? The row's url must carry our
@@ -122,9 +162,10 @@ export function setSelfHeapBudgetMB(mb: number): void {
 function fresh(): GuardView {
   return {
     seatKnown: false, seatMB: 0, seatBudgetMB: DEFAULT_SEAT_BUDGET_MB, seatLevel: 0, renderers: [], totalMB: 0, seatAt: 0, seatErr: false,
-    selfKnown: false, selfHeapMB: 0, selfNodes: 0, selfHeapBudgetMB: DEFAULT_SELF_HEAP_MB, selfLevel: 0, selfAt: 0, selfErr: false,
+    selfKnown: false, selfHeapMB: 0, selfHeapFloorMB: 0, selfNodes: 0, selfHeapBudgetMB: DEFAULT_SELF_HEAP_MB, selfLevel: 0, selfAt: 0, selfErr: false,
   };
 }
+let heapSamples: number[] = [];
 
 let view: GuardView = fresh();
 const subs = new Set<(v: GuardView) => void>();
@@ -132,14 +173,14 @@ let seatTimer: number | null = null;
 let selfTimer: number | null = null;
 let seatInflight: Promise<void> | null = null;
 let selfInflight: Promise<void> | null = null;
-let prevSelfLevel: GuardLevel | null = null;
+let selfConfirm: ConfirmState = confirmInit;
 let lastMarkAt = 0;
 
 interface RssResp { heaviest_footprint_mb?: number; heaviest_mb?: number; renderers?: Renderer[]; total_mb?: number }
 interface TabcostResp { tabs?: { url?: string; heap_bytes?: number; dom_nodes?: number }[] }
 
 async function inscribe(prev: GuardLevel, next: GuardLevel, heapMB: number, nodes: number, budget: number): Promise<void> {
-  const text = `guard: cockpit SELF ${LEVEL_NAME[prev]}→${LEVEL_NAME[next]} · js heap ${heapMB}MB / ${budget}MB · dom nodes ${nodes} / ${DEFAULT_SELF_NODES} · this tab's /tabcost row`;
+  const text = `guard: cockpit SELF ${LEVEL_NAME[prev]}→${LEVEL_NAME[next]} · js heap floor ${heapMB}MB / ${budget}MB (min of last ${FLOOR_SAMPLES} reads, held ${CONFIRM_PROBES} probes) · dom nodes ${nodes} / ${DEFAULT_SELF_NODES} · this tab's /tabcost row`;
   try {
     await fetch(`${BASE}/work`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'record', by: 'cockpit', text }) });
   } catch { /* the mark is best-effort; the tile still shows the level */ }
@@ -197,12 +238,20 @@ async function probeSelf(): Promise<void> {
       const heapMB = row?.heap_bytes ? Math.round(row.heap_bytes / 1048576) : 0;
       const nodes = row?.dom_nodes || 0;
       const budget = readSelfHeapBudgetMB();
-      const level = selfLevelOf(heapMB, nodes, budget);
+      if (heapMB > 0) heapSamples = pushSample(heapSamples, heapMB);
+      const floor = floorOf(heapSamples);
+      const level = selfLevelOf(floor, nodes, budget); // keyed on the FLOOR, never the instant
       const now = Date.now();
-      view = { ...view, selfKnown: heapMB > 0, selfHeapMB: heapMB, selfNodes: nodes, selfHeapBudgetMB: budget, selfLevel: level, selfAt: now, selfErr: false };
+      view = { ...view, selfKnown: heapMB > 0, selfHeapMB: heapMB, selfHeapFloorMB: floor, selfNodes: nodes, selfHeapBudgetMB: budget, selfLevel: level, selfAt: now, selfErr: false };
       if (heapMB > 0) {
-        if (shouldInscribe(prevSelfLevel, level, lastMarkAt, now)) { lastMarkAt = now; void inscribe(prevSelfLevel as GuardLevel, level, heapMB, nodes, budget); }
-        prevSelfLevel = level;
+        // a level must hold for CONFIRM_PROBES probes before it is a transition;
+        // the first confirmed level is the silent baseline (from === null)
+        const c = confirmStep(selfConfirm, level);
+        selfConfirm = c.state;
+        if (c.transition && shouldInscribe(c.transition.from, c.transition.to, lastMarkAt, now)) {
+          lastMarkAt = now;
+          void inscribe(c.transition.from as GuardLevel, c.transition.to, floor, nodes, budget);
+        }
       }
     } catch {
       view = { ...view, selfErr: true };
@@ -261,7 +310,8 @@ export function __resetGuardForTests(): void {
   if (selfTimer != null) window.clearTimeout(selfTimer);
   seatTimer = selfTimer = null;
   seatInflight = selfInflight = null;
-  prevSelfLevel = null;
+  selfConfirm = confirmInit;
+  heapSamples = [];
   lastMarkAt = 0;
 }
 

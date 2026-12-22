@@ -1,7 +1,34 @@
 // guard — levels are pure, UNKNOWN is never green, the two signals stay apart,
 // and only SELF transitions are inscribed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { guardLevel, selfLevelOf, shouldInscribe, isSelfTab, selfTabcostURL, MIN_GAP_MS, DEFAULT_SEAT_BUDGET_MB, DEFAULT_SELF_NODES, __resetGuardForTests, __probeForTests, __viewForTests } from './guard';
+import { guardLevel, selfLevelOf, shouldInscribe, isSelfTab, selfTabcostURL, confirmStep, confirmInit, CONFIRM_PROBES, floorOf, pushSample, FLOOR_SAMPLES, MIN_GAP_MS, DEFAULT_SEAT_BUDGET_MB, DEFAULT_SELF_NODES, __resetGuardForTests, __probeForTests, __viewForTests } from './guard';
+
+describe('floorOf / pushSample (pure) — the post-GC floor over a window', () => {
+  it('keeps the last FLOOR_SAMPLES reads and takes their minimum; zeros (unknown) are ignored', () => {
+    expect(FLOOR_SAMPLES).toBe(4);
+    let w: number[] = [];
+    for (const v of [81, 119, 168, 78, 58, 98]) w = pushSample(w, v);
+    expect(w).toEqual([168, 78, 58, 98]);
+    expect(floorOf(w)).toBe(58);
+    expect(floorOf([])).toBe(0);
+    expect(floorOf([0, 0, 120])).toBe(120);
+  });
+});
+
+describe('confirmStep (pure) — a level counts only when it holds', () => {
+  it('needs CONFIRM_PROBES identical observations; the first confirmed level is a silent baseline', () => {
+    expect(CONFIRM_PROBES).toBe(2);
+    let s = confirmInit;
+    let r = confirmStep(s, 3); s = r.state; expect(r.transition).toBeNull();            // over, once
+    r = confirmStep(s, 0); s = r.state; expect(r.transition).toBeNull();                // ok, once — candidate reset
+    r = confirmStep(s, 0); s = r.state; expect(r.transition).toEqual({ from: null, to: 0 }); // baseline, from=null = silent
+    r = confirmStep(s, 1); s = r.state; expect(r.transition).toBeNull();                // lean once
+    r = confirmStep(s, 0); s = r.state; expect(r.transition).toBeNull();                // back to confirmed ok — candidate dropped
+    r = confirmStep(s, 1); s = r.state; expect(r.transition).toBeNull();
+    r = confirmStep(s, 1); s = r.state; expect(r.transition).toEqual({ from: 0, to: 1 }); // lean held twice — a real transition
+    expect(s.confirmed).toBe(1);
+  });
+});
 
 describe('selfTabcostURL (pure) — ONE target, never the 8s walk', () => {
   it('asks for our own #c= id when we have one, else our host; both go through ?url=', () => {
@@ -99,22 +126,61 @@ describe('probes', () => {
     expect(posts.length).toBe(0); // baseline is silent
   });
 
-  it('only SELF transitions inscribe a `record`, once per change; seat changes never do', async () => {
+  it('only CONFIRMED SELF transitions inscribe a `record`, once per change; seat changes never do', async () => {
     const posts: string[] = [];
     let fp = 442; let heap = 40;
     stub(() => fp, () => heap, posts);
-    await __probeForTests();           // baseline
-    fp = 1600; await __probeForTests(); // seat goes 'over' — weather, no record
+    await __probeForTests(); await __probeForTests(); // baseline needs CONFIRM_PROBES probes — silent
+    fp = 1600; await __probeForTests();               // seat goes 'over' — weather, no record
     expect(__viewForTests().seatLevel).toBe(3);
     expect(posts.length).toBe(0);
-    heap = 190; await __probeForTests(); // self 190/200 → level 2 — one record
+    heap = 190;                                       // a REAL rise: the floor follows only once the whole window is high
+    for (let i = 0; i < FLOOR_SAMPLES - 1; i++) { await __probeForTests(); expect(posts.length).toBe(0); }
+    await __probeForTests();                          // window all 190 → floor 190 → level 2 seen ONCE — not yet
+    expect(__viewForTests().selfHeapFloorMB).toBe(190);
+    expect(posts.length).toBe(0);
+    await __probeForTests();                          // held twice — confirmed: one record
     expect(posts.length).toBe(1);
     const body = JSON.parse(posts[0]);
     expect(body.kind).toBe('record');
     expect(body.text).toContain('SELF ok→shed');
-    expect(body.text).toContain('190MB');
-    heap = 195; await __probeForTests(); // still level 2 — silence
+    expect(body.text).toContain('floor 190MB');
+    heap = 195; await __probeForTests(); await __probeForTests(); // still level 2 — silence
     expect(posts.length).toBe(1);
+  });
+
+  it('the GC sawtooth (sibling-1 #11555: 81→119→168→78→58→98MB in 40s) never moves the level — the floor is the working set', async () => {
+    const posts: string[] = [];
+    const series = [81, 119, 168, 78, 58, 98, 81, 119, 168];
+    let i = 0;
+    stub(() => 100, () => series[Math.min(i, series.length - 1)], posts);
+    for (i = 0; i < series.length; i++) await __probeForTests();
+    const v = __viewForTests();
+    expect(v.selfHeapFloorMB).toBe(58);    // min of the last 4 reads (58, 98, 81, 119) → 58
+    expect(v.selfLevel).toBe(0);           // 58/200 = ok; the instant 168 would have read 'shed'
+    expect(v.selfHeapMB).toBe(168);        // the tile still shows the instant beside the floor
+    expect(posts.length).toBe(0);
+  });
+
+  it('FLAPPING across a boundary between probes writes nothing (the first live cockpit wrote a record a minute, #11551-#11553)', async () => {
+    const posts: string[] = [];
+    let heap = 40;
+    stub(() => 100, () => heap, posts);
+    await __probeForTests(); await __probeForTests(); // baseline ok
+    for (let i = 0; i < 6; i++) { heap = i % 2 ? 130 : 80; await __probeForTests(); } // instant lean, ok, lean, ok …
+    expect(posts.length).toBe(0);
+    expect(__viewForTests().selfHeapFloorMB).toBe(80);  // the floor sits at the trough
+    expect(__viewForTests().selfLevel).toBe(0);          // keyed on the floor: ok throughout
+    expect(__viewForTests().selfHeapMB).toBe(heap);      // the instant read is still shown
+  });
+
+  it('a first probe on a page still painting does not set an "over" baseline that the next probe "leaves"', async () => {
+    const posts: string[] = [];
+    let heap = 250;
+    stub(() => 100, () => heap, posts);
+    await __probeForTests();          // over, seen once — no baseline yet
+    heap = 53; await __probeForTests(); await __probeForTests(); // ok twice — THIS is the baseline, silently
+    expect(posts.length).toBe(0);
   });
 
   it('a failed probe reports err and stays UNKNOWN (not green)', async () => {
