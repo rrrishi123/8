@@ -629,7 +629,19 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		c.publish(fmt.Sprintf(`{"session":"identity","origin":"COLLECTOR","frame":{"method":"identity.declare","params":{"uuid":%q,"name":%q,"aliases":%q,"pane":%q}}}`, p.UUID, p.Name, strings.Join(p.Aliases, ","), paneForUUID(p.UUID)))
 		resp := map[string]any{"ok": true, "name": p.Name, "pane": paneForUUID(p.UUID), "jsonl": jsonlForUUID(p.UUID)}
 		if p.Pane != "" { // keys.go: a key is minted ONLY to a pane-verified live session — the proof of presence is the proof of identity
-			ak := keys.mint(p.UUID)
+			// twin_rail.go: the key is bound to THIS verified seat; the first seat of a
+			// uuid to declare owns the write, a later seat of the same uuid is a
+			// read-only twin — told so here, the moment it declares.
+			ak := keys.mintSeat(p.UUID, p.Pane)
+			owner, seats := twinOwnerOf(p.UUID, paneUUIDMap())
+			resp["owner_pane"], resp["seat_role"] = owner, "owner"
+			if len(seats) > 1 {
+				resp["twin_seats"] = seats
+			}
+			if owner != "" && owner != p.Pane {
+				resp["seat_role"], resp["twin_of"] = "twin", owner
+				resp["seat_note"] = "this uuid is live in seat " + owner + ", which declared first: you READ everything and WRITE nothing (rail:twin-readonly) until that seat is gone from the field"
+			}
 			resp["key"], resp["key_id"], resp["key_expires"] = ak.Key, ak.KeyID, ak.Expires.UTC().Format(time.RFC3339)
 			resp["key_note"] = "ephemeral; send as X-8-Key (or {\"key\"}) on /work acks to ground them; re-declare to renew; disclosed on GET /keys?expired=1 after expiry"
 		}
@@ -647,6 +659,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		At      string   `json:"declared_at,omitempty"`
 		Account string   `json:"account,omitempty"` // the seat's CLAUDE_CONFIG_DIR, read from its process env (identity_account.go): twins of one uuid differ here
 		Socket  string   `json:"socket,omitempty"`  // tmux_sockets.go: the server the seat lives on — with Account and UUID, the identity that tells twins apart
+		TwinOf  string   `json:"twin_of,omitempty"` // twin_rail.go: the OWNER seat this pane is a read-only twin of (same uuid live twice); "" = owner, alone, or no owner declared yet
 		Harness string   `json:"harness,omitempty"` // harnessKind of the pane: claude-code | codex | grok | antigravity; "" = not a mind (shell, pilot, launcher with no harness child)
 	}
 	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes, ids qualified like tmuxPanes()
@@ -671,8 +684,12 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	accounts := accountsForPids(pids) // one ps call: which account each seat runs under (identity_account.go)
+	p2u := paneUUIDMap()              // twin_rail.go: which panes share a uuid, and who owns the pen
 	for _, p := range panes {
 		uuid := uu[pidOf[p.ID]]
+		if uuid == "" { // the pane->uuid map (one scan, test-seamable) when the pid scan says nothing
+			uuid = p2u[p.ID]
+		}
 		name, aliases := nameForUUID(uuid)
 		if uuid != "" {
 			seenUUID[uuid] = true
@@ -681,7 +698,7 @@ func (c *collector) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		if uuid != "" { // only a mind's seat carries an account; shells and pilots do not
 			acct = accounts[seatPid(p.ID)]
 		}
-		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct, Socket: p.Socket, Harness: harnessKind(p.Cmd)})
+		out = append(out, row{Pane: p.ID, Cmd: p.Cmd, Title: p.Title, UUID: uuid, Jsonl: jsonlForUUID(uuid), Name: name, Aliases: aliases, Account: acct, Socket: p.Socket, Harness: harnessKind(p.Cmd), TwinOf: twinOf(p.ID, uuid, p2u)})
 	}
 	declMu.Lock()
 	for u, d := range declared {

@@ -58,6 +58,10 @@ type actorKey struct {
 	KeyID   string    `json:"key_id"`
 	Issued  time.Time `json:"issued"`
 	Expires time.Time `json:"expires"`
+	// Seat — the pane-verified seat this key was minted to (twin_rail.go: one
+	// writer per uuid). A uuid live in two seats has two keys; the seat on each
+	// is what tells S from S′ at the write throat. "" on a legacy mint.
+	Seat string `json:"seat,omitempty"`
 }
 
 // keyring holds every key minted this life plus the disclosed (expired) ones.
@@ -84,17 +88,73 @@ func keyIDOf(key string) string {
 
 // mint — a fresh key bound to uuid. Caller has already proven the uuid is a
 // live session on this host (handleIdentity's pane check).
-func (k *keyring) mint(uuid string) actorKey {
+func (k *keyring) mint(uuid string) actorKey { return k.mintSeat(uuid, "") }
+
+// mintSeat — a fresh key bound to uuid AND to the seat (canonical pane id) the
+// caller verified holds it (handleIdentity). The seat is what the twin rail
+// reads: the first seat to declare owns the write (twin_rail.go).
+func (k *keyring) mintSeat(uuid, seat string) actorKey {
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	key := hex.EncodeToString(buf)
 	now := k.now().UTC()
-	ak := actorKey{UUID: uuid, Key: key, KeyID: keyIDOf(key), Issued: now, Expires: now.Add(keyTTL)}
+	ak := actorKey{UUID: uuid, Key: key, KeyID: keyIDOf(key), Issued: now, Expires: now.Add(keyTTL), Seat: seat}
 	k.mu.Lock()
 	k.keys = append(k.keys, ak)
 	k.persistLocked()
 	k.mu.Unlock()
 	return ak
+}
+
+// seatOf — the seat a LIVE key was minted to; "" for an unknown, expired or
+// seat-less (legacy) key. The write throat's proof of seat.
+func (k *keyring) seatOf(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	now := k.now()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, ak := range k.keys {
+		if ak.Key == key && !now.After(ak.Expires) {
+			return ak.Seat
+		}
+	}
+	return ""
+}
+
+// seatBinding — the (seat, uuid) a LIVE key was minted to; ("", "") when the
+// key is unknown, expired or seat-less. twinRailFor uses it to see a ghost: a
+// live key whose seat no longer holds its uuid in the field.
+func (k *keyring) seatBinding(key string) (seat, uuid string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", ""
+	}
+	now := k.now()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, ak := range k.keys {
+		if ak.Key == key && !now.After(ak.Expires) && ak.Seat != "" {
+			return ak.Seat, ak.UUID
+		}
+	}
+	return "", ""
+}
+
+// seatKeysFor — every key (live or expired) minted to a seat for uuid, in mint
+// order: seatOwner reads first-issuance and liveness from it. Secrets stay in.
+func (k *keyring) seatKeysFor(uuid string) []seatKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []seatKey
+	for _, ak := range k.keys {
+		if ak.Seat != "" && strings.EqualFold(ak.UUID, uuid) {
+			out = append(out, seatKey{Seat: ak.Seat, Issued: ak.Issued, Expires: ak.Expires})
+		}
+	}
+	return out
 }
 
 // verify — is key live and bound to a mind whose uuid starts with uuid8?
@@ -115,10 +175,23 @@ func (k *keyring) verify(key, uuid8 string) (grounded bool, keyID string) {
 	defer k.mu.Unlock()
 	for _, ak := range k.keys {
 		if ak.Key == key && !now.After(ak.Expires) && strings.HasPrefix(strings.ToLower(ak.UUID), strings.ToLower(uuid8)) {
+			// GAP B (sibling-1 #11622, repos-0b #11627): a seat-bound key is good
+			// only while the seat it was minted to still holds its uuid in the
+			// field — a dead owner must not ground acks from the grave for the rest
+			// of the TTL. A legacy seat-less key keeps the TTL-only contract.
+			if ak.Seat != "" && !seatHoldsUUID(ak.Seat, ak.UUID) {
+				return false, keyID
+			}
 			return true, keyID
 		}
 	}
 	return false, keyID
+}
+
+// seatHoldsUUID — is seat live with uuid right now? A var so the keyring stays
+// testable without tmux (the default reads the live pane->uuid map).
+var seatHoldsUUID = func(seat, uuid string) bool {
+	return strings.EqualFold(paneUUIDMap()[seat], uuid)
 }
 
 // live — key_ids currently valid (never the keys themselves).

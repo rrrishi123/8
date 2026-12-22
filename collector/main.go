@@ -1522,6 +1522,9 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		// UNVERIFIED (relay_proven.go rail:unproven-peer): "unproven". Local
 		// targets ignore it.
 		Confirm string `json:"confirm,omitempty"`
+		// Key — this caller's seat-bound key (keys.go), as POST /work takes it in
+		// the body; X-8-Key is the other spelling. The twin rail reads either.
+		Key string `json:"key,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
@@ -1540,6 +1543,17 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	// when a registry exists. Denied targets are REPORTED with why, not dropped.
 	// Remote targets are railed by the peer's own /panes/send against its tmux.
 	actor := actorOf(r, "")
+	// ONE WRITER PER UUID (twin_rail.go): the keyboard is the second write
+	// throat. A twin seat of a uuid may not type for it; the owner's key passes.
+	if why, owner := twinRailFor(r, req.Key, actor); why != "" {
+		// a conformance probe's refusal is marked on the feed (higgs #11642): it
+		// is the hub testing itself, not a twin trying the keyboard
+		c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"panes.refused","params":{"why":%q,"actor":%q,"owner":%q,"probe":%t}}}`, why, actor, owner, isConfProbe(r)))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
+		return
+	}
 	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
 	if multiSocket() { // rail:foreign-socket — the caller's PROVEN seat names its server (seatProven, panes_rails.go)
 		rc.sockOf = sockOf
@@ -3376,6 +3390,15 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 		agent := strings.TrimSpace(r.URL.Query().Get("agent"))
 		if actor == "" && agent == "" {
 			http.Error(w, "need ?agent=<the name the intent was declared with> (undeclared caller), or declare X-8-Actor to retract your own", http.StatusBadRequest)
+			return
+		}
+		// ONE WRITER PER UUID (twin_rail.go): retracting a mind's word is a write;
+		// a read-only twin of the uuid may not do it, the owner's key may.
+		if why, owner := twinRailFor(r, "", actor); why != "" {
+			c.publish(fmt.Sprintf(`{"session":"manifest","origin":"COLLECTOR","frame":{"method":"manifest.refused","params":{"why":%q,"actor":%q,"owner":%q,"probe":%t}}}`, why, actor, owner, isConfProbe(r)))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
 			return
 		}
 		c.tmu.Lock()
@@ -5293,8 +5316,8 @@ func main() {
 	// seamless instead of a blip. (The audit's closest-to-broken finding.)
 	// originRail sits INSIDE the witness: a foreign page's write is a witnessed
 	// act that is then refused with its rail named — seen, not hidden.
-	hubAuthOn = *token != ""                                                                        // panes_rails.go offBoxKeyboard: with a token, auth() below has proven every off-box caller
-	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, readRail(mux))))) // #616: receipts on everything
+	hubAuthOn = *token != ""                                                                                       // panes_rails.go offBoxKeyboard: with a token, auth() below has proven every off-box caller
+	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, readRail(twinWriteRail(mux)))))) // #616: receipts on everything
 	var ln net.Listener
 	var lerr error
 	for i := 0; i < 30; i++ {

@@ -29,6 +29,9 @@ func TestConfVerdict(t *testing.T) {
 		"degraded > unknown": {[]confResult{g, u, {State: "degraded"}}, "degraded"},
 		"broken > degraded":  {[]confResult{{State: "degraded"}, b}, "broken"},
 		"strange is unknown": {[]confResult{g, {State: "weird"}}, "unknown"},
+		"idle does not vote": {[]confResult{g, {State: "idle"}}, "green"},
+		"idle hides nothing": {[]confResult{{State: "idle"}, b}, "broken"},
+		"all idle = unknown": {[]confResult{{State: "idle"}}, "unknown"},
 	} {
 		if got := confVerdict(c.in); got != c.want {
 			t.Errorf("%s: confVerdict = %q, want %q", name, got, c.want)
@@ -81,6 +84,10 @@ func strictHub() http.Handler {
 				http.Error(w, `{"error":"rail:foreign-origin"}`, 403)
 				return
 			}
+			if r.Header.Get("X-8-Actor") == testTwin {
+				io.WriteString(w, `{"targets":[{"why":"rail:twin-readonly"}]}`)
+				return
+			}
 			io.WriteString(w, `{"targets":[{"why":"rail:foreign-actor"}]}`)
 		case "/identity":
 			http.Error(w, `{"error":"rail:local-only"}`, 403)
@@ -109,6 +116,7 @@ func openHub() http.Handler {
 }
 
 func TestRunConformance_TellsStrictFromOpen(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
 	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	strict := runConformance(strictHub(), "%1", now)
 	if strict.Verdict != "green" {
@@ -180,6 +188,7 @@ func TestHandleConformance_BeforeFirstPassIsUnknown(t *testing.T) {
 // The marker is a LABEL: every probe carries it, and a request that carries it
 // is judged exactly like one that does not (the real rails never read it).
 func TestConfProbeMarkerIsNotAPass(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
 	var seen []string
 	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Get(confProbeHeader))
@@ -303,5 +312,153 @@ func TestConfTagRev_UsesTheOracleOnceThenCaches(t *testing.T) {
 	}
 	if got := confTagRev("v0.0.4"); got != "" {
 		t.Fatalf("an unanswerable tag must resolve to empty, got %q", got)
+	}
+}
+
+// one-writer-per-uuid fixtures: an owner seat and its read-only twin (ledger #11614).
+const (
+	testOwner = "%83"
+	testTwin  = "fedB/%5"
+)
+
+// withTwin sets the rail's owner/twin hook for one test and restores it after.
+func withTwin(t *testing.T, owner, twin string) {
+	t.Helper()
+	saved := confTwinPair
+	confTwinPair = func() (string, string) { return owner, twin }
+	t.Cleanup(func() { confTwinPair = saved })
+}
+
+func twinCheck(rep confReport) confResult {
+	for _, c := range rep.Checks {
+		if c.Name == "twin-write-readonly" {
+			return c
+		}
+	}
+	return confResult{}
+}
+
+// No uuid live twice: nothing to exercise, so the check is UNKNOWN — never green.
+// No uuid live twice: nothing to exercise, so the check is IDLE — listed with
+// its reason, never green, and it does not pull a green hub's verdict to unknown.
+func TestTwinProbe_IdleWithoutATwin(t *testing.T) {
+	withTwin(t, "", "")
+	rep := runConformance(strictHub(), "%1", time.Now())
+	c := twinCheck(rep)
+	if c.State != "idle" || !strings.Contains(c.Reason, "two seats") {
+		t.Fatalf("no twin: %+v", c)
+	}
+	if rep.Verdict != "green" {
+		t.Fatalf("an idle twin check moved a green hub's verdict to %q", rep.Verdict)
+	}
+}
+
+// THE REAL RAIL (twin_rail.go), not a fake hub: repos-0b's two-seat fixture, the
+// owner declares first, the twin second; liveTwinPair finds the pair, and the
+// probe — the twin's keyless write through the real middleware chain into the
+// real handlePanesSend — is refused rail:twin-readonly, so the check is green.
+func TestTwinProbe_GreenAgainstTheRealRail(t *testing.T) {
+	rig := newTwinRig(t)
+	saved := confTwinPair
+	confTwinPair = liveTwinPair
+	t.Cleanup(func() { confTwinPair = saved })
+	if owner, twin := liveTwinPair(); owner != "" || twin != "" {
+		t.Fatalf("before any declaration the pair must be empty, got %q/%q", owner, twin)
+	}
+	if code, _ := rig.declare("a/%1", ""); code != http.StatusOK {
+		t.Fatalf("owner declare: %d", code)
+	}
+	if code, _ := rig.declare("b/%2", ""); code != http.StatusOK {
+		t.Fatalf("twin declare: %d", code)
+	}
+	owner, twin := liveTwinPair()
+	if owner != "a/%1" || twin != "b/%2" {
+		t.Fatalf("liveTwinPair = %q/%q, want a/%%1 / b/%%2", owner, twin)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panes/send", rig.c.handlePanesSend)
+	cockpit := cockpitOrigins(nil, ":7070")
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(mux))))
+	c := twinCheck(runConformance(chain, "%1", time.Now()))
+	if c.State != "green" || !strings.Contains(c.Evidence, "rail:twin-readonly") || !strings.Contains(c.Evidence, "a/%1") {
+		t.Fatalf("real rail: %+v", c)
+	}
+}
+
+// A hub whose rail refuses the twin's write reads green; one that lets it through reads broken.
+func TestTwinProbe_TellsTheRailFromItsAbsence(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
+	if c := twinCheck(runConformance(strictHub(), "%1", time.Now())); c.State != "green" {
+		t.Fatalf("strict hub: %+v", c)
+	}
+	if c := twinCheck(runConformance(openHub(), "%1", time.Now())); c.State != "broken" {
+		t.Fatalf("open hub: %+v", c)
+	}
+}
+
+// The probe aims the TWIN seat at a pane that cannot exist, from loopback, with no key.
+func TestTwinProbe_RequestShape(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
+	var actor, path, remote string
+	var body []byte
+	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-8-Actor") == testTwin {
+			actor, path, remote = r.Header.Get("X-8-Actor"), r.URL.Path, r.RemoteAddr
+			body, _ = io.ReadAll(r.Body)
+			if r.Header.Get("X-8-Key") != "" {
+				t.Errorf("the twin probe must carry no seat key")
+			}
+		}
+		io.WriteString(w, `{}`)
+	})
+	runConformance(rec, "%1", time.Now())
+	if actor != testTwin || path != "/panes/send" || remote != confLoopback || !strings.Contains(string(body), confNoPane) {
+		t.Fatalf("twin probe shape: actor=%q path=%q remote=%q body=%s", actor, path, remote, body)
+	}
+}
+
+// THE LIVE CHAIN ORDER (main.go: ...readRail(twinWriteRail(mux))): the twin rule
+// judges every declared write BEFORE the handler's foreign-actor rail. Borrowing a
+// twinned uuid's seat for offbox-spoof-live-pane made the check read BROKEN while
+// the spoof was in fact refused (rail:twin-unproven). The prober now skips
+// twinned panes; with only twinned panes the spoof check is UNKNOWN, never broken.
+func TestConformance_SpoofProbeNeverBorrowsATwinnedPane(t *testing.T) {
+	rig := newTwinRig(t)
+	if code, _ := rig.declare("a/%1", ""); code != http.StatusOK {
+		t.Fatalf("owner declare: %d", code)
+	}
+	live := confPickLive([]string{"a/%1", "b/%2"}, paneUUIDMap())
+	if live != "" {
+		t.Fatalf("both panes are twinned, picked %q", live)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panes/send", rig.c.handlePanesSend)
+	cockpit := cockpitOrigins(nil, ":7070")
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(twinWriteRail(mux)))))
+	for _, c := range runConformance(chain, live, time.Now()).Checks {
+		if c.Name == "offbox-spoof-live-pane" && c.State != "unknown" {
+			t.Errorf("spoof check with no un-twinned pane: %+v", c)
+		}
+		if c.Name == "twin-write-readonly" && c.State != "idle" && c.State != "green" {
+			t.Errorf("twin check through the live chain order: %+v", c)
+		}
+	}
+}
+
+func TestConfPickLive(t *testing.T) {
+	const u1, u2 = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"
+	p2u := map[string]string{"a/%1": u1, "b/%2": strings.ToUpper(u1), "a/%3": u2}
+	for name, c := range map[string]struct {
+		ids  []string
+		want string
+	}{
+		"skips the twinned seats":     {[]string{"a/%1", "b/%2", "a/%3"}, "a/%3"},
+		"a pane with no uuid is fine": {[]string{"a/%1", "a/%9"}, "a/%9"},
+		"all twinned = none":          {[]string{"a/%1", "b/%2"}, ""},
+		"no panes = none":             {nil, ""},
+	} {
+		if got := confPickLive(c.ids, p2u); got != c.want {
+			t.Errorf("%s: confPickLive = %q, want %q", name, got, c.want)
+		}
 	}
 }

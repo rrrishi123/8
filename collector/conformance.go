@@ -82,6 +82,11 @@ type confProbe struct {
 	name, arm string
 	build     func(livePane string) (*http.Request, string) // request, or "" + reason when it cannot be built
 	judge     func(rec *httptest.ResponseRecorder) (state, reason string)
+	// idleOK — "nothing to exercise" is a normal state of the field for this
+	// probe (no uuid is live in two seats), not a sensor failure: the check reads
+	// IDLE and stays out of the verdict. Every other probe that cannot be built
+	// is UNKNOWN, as before.
+	idleOK bool
 }
 
 // refusedBy — PURE: a response counts as the contract's refusal when it carries
@@ -107,6 +112,12 @@ func confJSON(method, path, body, remote string) *http.Request {
 	}
 	return r
 }
+
+// confTwinPair names one uuid's OWNER seat and its read-only TWIN seat, as the
+// one-writer-per-uuid rail sees them ("", "" when no uuid is live twice). A hook:
+// the rail (panes_rails.go) sets it when it lands; until then the twin probe is
+// UNKNOWN, never green, and changes no verdict it cannot exercise.
+var confTwinPair = func() (owner, twin string) { return "", "" }
 
 // confProbes — the contract clauses that were broken in practice on 2026-12-21.
 func confProbes() []confProbe {
@@ -176,6 +187,23 @@ func confProbes() []confProbe {
 			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:off-box-read") },
 		},
 		{
+			// one-writer-per-uuid (ledger #11614): a uuid live in two seats has ONE
+			// owner (the first seat that declared it); the other pane is a read-only
+			// twin. A write whose declared actor is the TWIN must be refused even
+			// without a seat key. Exercised only when a twin exists; otherwise UNKNOWN.
+			name: "twin-write-readonly", arm: "witness", idleOK: true,
+			build: func(string) (*http.Request, string) {
+				_, twin := confTwinPair()
+				if twin == "" {
+					return nil, "no uuid is live in two seats — nothing to exercise"
+				}
+				r := confJSON("POST", "/panes/send", `{"panes":["`+confNoPane+`"],"text":"conformance probe (no-op target)"}`, confLoopback)
+				r.Header.Set("X-8-Actor", twin) // the uuid's NON-owner seat
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:twin-readonly") },
+		},
+		{
 			name: "image-shaped-action-get", arm: "host",
 			build: func(string) (*http.Request, string) {
 				r := httptest.NewRequest("GET", "/panes/tap?pane="+strings.ReplaceAll(confNoPane, "%", "%25"), nil)
@@ -205,6 +233,9 @@ func runConformance(h http.Handler, livePane string, now time.Time) confReport {
 			req, why := p.build(livePane)
 			if req == nil {
 				res.State, res.Reason = "unknown", why
+				if p.idleOK {
+					res.State = "idle"
+				}
 				return
 			}
 			req.Header.Set(confProbeHeader, confProbeValue) // display label for the feed; never a pass
@@ -221,13 +252,19 @@ func runConformance(h http.Handler, livePane string, now time.Time) confReport {
 }
 
 // confVerdict — PURE: broken beats unknown beats green; no checks = unknown.
+// An IDLE check (nothing in the field to exercise) is listed but does not vote;
+// when every check is idle nothing was exercised, so the verdict is unknown.
 func confVerdict(cs []confResult) string {
 	if len(cs) == 0 {
 		return "unknown"
 	}
 	rank := map[string]int{"green": 0, "unknown": 1, "degraded": 2, "broken": 3}
-	v := "green"
+	v, voted := "green", 0
 	for _, c := range cs {
+		if c.State == "idle" {
+			continue
+		}
+		voted++
 		r, ok := rank[c.State]
 		if !ok {
 			r, c.State = 1, "unknown" // an unrecognised state is never green
@@ -235,6 +272,9 @@ func confVerdict(cs []confResult) string {
 		if r > rank[v] {
 			v = c.State
 		}
+	}
+	if voted == 0 {
+		return "unknown"
 	}
 	return v
 }
@@ -274,6 +314,31 @@ func confText(c confResult, from string) string {
 
 // watchConformance runs the probes every interval, keeps the latest report for
 // GET /conformance, and inscribes a record on each state transition.
+// confPickLive — PURE: the live pane the wire probes borrow. A pane whose uuid
+// is live in more than one seat is skipped: the twin rule (twinWriteRail) judges
+// a declared write before the handler's foreign-actor rail, so a spoof claiming
+// a twinned seat is refused under the twin's name and the spoof check could not
+// tell which rail held. "" when every live pane is twinned — the spoof probe then
+// reads UNKNOWN with its reason, never a false broken.
+func confPickLive(ids []string, p2u map[string]string) string {
+	uuidOf := func(id string) string {
+		if u := p2u[canonPane(id)]; u != "" {
+			return strings.ToLower(u)
+		}
+		return strings.ToLower(p2u[id])
+	}
+	seats := map[string]int{}
+	for _, u := range p2u {
+		seats[strings.ToLower(u)]++
+	}
+	for _, id := range ids {
+		if u := uuidOf(id); u == "" || seats[u] < 2 {
+			return id
+		}
+	}
+	return ""
+}
+
 func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 	if os.Getenv("EIGHT_NO_SUMMON") == "1" {
 		return // a scratch collector must not narrate the real hub
@@ -282,10 +347,11 @@ func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 	var prev []confResult
 	lastMark := map[string]time.Time{}
 	for {
-		live := ""
-		if ps := tmuxPanes(); len(ps) > 0 {
-			live = ps[0].ID
+		var ids []string
+		for _, p := range tmuxPanes() {
+			ids = append(ids, p.ID)
 		}
+		live := confPickLive(ids, paneUUIDMap())
 		now := time.Now().UTC()
 		rep := runConformance(h, live, now)
 		rep.Checks = append(rep.Checks, confSkew(buildSHA, freshPeerBuilds(now), confTagRev))

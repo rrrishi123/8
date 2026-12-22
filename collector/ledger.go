@@ -1141,6 +1141,18 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "rail:off-box-keyboard", "note": "off loopback on a hub without a token, a caller may post text but may not assign, notify or flip to doing (those type into panes); run the hub with -token/EIGHT_TOKEN and send X-8-Token"})
 			return
 		}
+		// ONE WRITER PER UUID (twin_rail.go, philo's claim, pmf #11620): a uuid
+		// live in two seats writes only from the seat that declared first and
+		// proves it with its seat-bound key; the other seat reads everything and
+		// is refused here, witnessed, with the owner named. A uuid with one live
+		// seat never meets this rail.
+		if why, owner := twinRailFor(r, p.Key, flipActor(p.By, r)); why != "" {
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"why":%q,"by":%q,"owner":%q,"probe":%t}}}`, p.ID, why, p.By, owner, isConfProbe(r)))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
+			return
+		}
 		for _, target := range []string{p.Assignee, p.Notify} {
 			if why := c.socketRailForTarget(r, p.Key, target); why != "" {
 				c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"target":%q,"why":%q,"by":%q}}}`, p.ID, target, why, p.By))

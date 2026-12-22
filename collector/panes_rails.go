@@ -217,9 +217,10 @@ func (c *collector) socketRailForTarget(r *http.Request, bodyKey, target string)
 // uuid, or a uuid that is live here (or declared here). Anything else — a peer,
 // a stranger, a misspelling, a mind of another hub on the same box — is FOREIGN
 // and /panes/send may not drive this hub's keyboards for it (the §5 line as a
-// rail). KNOWN LIMIT, stated: two copies of one uuid on one box share the name,
-// so a fed-B twin signing the plain name passes — identity must become
-// uuid@account (philo #10773) before the rail can tell twins apart. Pure.
+// rail). Two copies of one uuid on one box share the name, so this rail alone
+// cannot tell a fed-B twin from the fed-A seat — that is twin_rail.go's job
+// (one writer per uuid: the seat that declared first holds the pen, proven by
+// its seat-bound key; every other seat of the uuid is read-only). Pure.
 func hubActor(actor string, livePanes map[string]bool, liveUUIDs map[string]bool, declaredHere map[string]bool, resolve func(string) string) bool {
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
