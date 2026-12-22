@@ -318,3 +318,19 @@ export function __resetGuardForTests(): void {
 // __probeForTests — one seat probe and one self probe, no scheduling.
 export async function __probeForTests(): Promise<void> { await probeSeat(); await probeSelf(); }
 export function __viewForTests(): GuardView { return view; }
+
+// HOT-UPDATE HYGIENE (ledger #11594): this module owns two timer loops and a
+// subscriber set at MODULE scope. Under the dev server (vite + HMR) a hot update
+// re-evaluates the module into a NEW instance while the OLD instance's loops keep
+// firing — N copies after N edits, each holding its own view. Stop ours before
+// the new instance starts. No-op in a production bundle (import.meta.hot is
+// undefined there and the whole block is dropped).
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (seatTimer != null) window.clearTimeout(seatTimer);
+    if (selfTimer != null) window.clearTimeout(selfTimer);
+    seatTimer = selfTimer = null;
+    subs.clear();
+    try { document.removeEventListener('visibilitychange', onVis); } catch { /* not in a document */ }
+  });
+}

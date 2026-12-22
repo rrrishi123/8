@@ -81,6 +81,17 @@ export function onSeatChange(cb: ChangeCb): () => void {
   };
 }
 
+// HOT-UPDATE HYGIENE (ledger #11594): the shared change EventSource and its
+// subscriber list live at module scope; a hot update of this module would leave
+// the OLD instance's socket open and fanning out to stale callbacks. Close ours
+// first; the new instance reopens on its first subscriber. No-op in production.
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (changeES) { changeES.close(); changeES = null; }
+    changeSubs = [];
+  });
+}
+
 // Subscribe to the collector's /feed. Returns an unsubscribe fn.
 export function openFeed(onRow: (row: CaptureRow) => void, onState: (live: boolean) => void): () => void {
   const es = new EventSource(feedUrl);
