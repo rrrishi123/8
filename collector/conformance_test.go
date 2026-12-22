@@ -81,6 +81,10 @@ func strictHub() http.Handler {
 				http.Error(w, `{"error":"rail:foreign-origin"}`, 403)
 				return
 			}
+			if r.Header.Get("X-8-Actor") == testTwin {
+				io.WriteString(w, `{"targets":[{"why":"rail:twin-readonly"}]}`)
+				return
+			}
 			io.WriteString(w, `{"targets":[{"why":"rail:foreign-actor"}]}`)
 		case "/identity":
 			http.Error(w, `{"error":"rail:local-only"}`, 403)
@@ -109,6 +113,7 @@ func openHub() http.Handler {
 }
 
 func TestRunConformance_TellsStrictFromOpen(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
 	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	strict := runConformance(strictHub(), "%1", now)
 	if strict.Verdict != "green" {
@@ -180,6 +185,7 @@ func TestHandleConformance_BeforeFirstPassIsUnknown(t *testing.T) {
 // The marker is a LABEL: every probe carries it, and a request that carries it
 // is judged exactly like one that does not (the real rails never read it).
 func TestConfProbeMarkerIsNotAPass(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
 	var seen []string
 	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Get(confProbeHeader))
@@ -303,5 +309,69 @@ func TestConfTagRev_UsesTheOracleOnceThenCaches(t *testing.T) {
 	}
 	if got := confTagRev("v0.0.4"); got != "" {
 		t.Fatalf("an unanswerable tag must resolve to empty, got %q", got)
+	}
+}
+
+// one-writer-per-uuid fixtures: an owner seat and its read-only twin (ledger #11614).
+const (
+	testOwner = "%83"
+	testTwin  = "fedB/%5"
+)
+
+// withTwin sets the rail's owner/twin hook for one test and restores it after.
+func withTwin(t *testing.T, owner, twin string) {
+	t.Helper()
+	saved := confTwinPair
+	confTwinPair = func() (string, string) { return owner, twin }
+	t.Cleanup(func() { confTwinPair = saved })
+}
+
+func twinCheck(rep confReport) confResult {
+	for _, c := range rep.Checks {
+		if c.Name == "twin-write-readonly" {
+			return c
+		}
+	}
+	return confResult{}
+}
+
+// No uuid live twice: nothing to exercise, so the check is UNKNOWN — never green.
+func TestTwinProbe_UnknownWithoutATwin(t *testing.T) {
+	withTwin(t, "", "")
+	c := twinCheck(runConformance(strictHub(), "%1", time.Now()))
+	if c.State != "unknown" || !strings.Contains(c.Reason, "two seats") {
+		t.Fatalf("no twin: %+v", c)
+	}
+}
+
+// A hub whose rail refuses the twin's write reads green; one that lets it through reads broken.
+func TestTwinProbe_TellsTheRailFromItsAbsence(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
+	if c := twinCheck(runConformance(strictHub(), "%1", time.Now())); c.State != "green" {
+		t.Fatalf("strict hub: %+v", c)
+	}
+	if c := twinCheck(runConformance(openHub(), "%1", time.Now())); c.State != "broken" {
+		t.Fatalf("open hub: %+v", c)
+	}
+}
+
+// The probe aims the TWIN seat at a pane that cannot exist, from loopback, with no key.
+func TestTwinProbe_RequestShape(t *testing.T) {
+	withTwin(t, testOwner, testTwin)
+	var actor, path, remote string
+	var body []byte
+	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-8-Actor") == testTwin {
+			actor, path, remote = r.Header.Get("X-8-Actor"), r.URL.Path, r.RemoteAddr
+			body, _ = io.ReadAll(r.Body)
+			if r.Header.Get("X-8-Key") != "" {
+				t.Errorf("the twin probe must carry no seat key")
+			}
+		}
+		io.WriteString(w, `{}`)
+	})
+	runConformance(rec, "%1", time.Now())
+	if actor != testTwin || path != "/panes/send" || remote != confLoopback || !strings.Contains(string(body), confNoPane) {
+		t.Fatalf("twin probe shape: actor=%q path=%q remote=%q body=%s", actor, path, remote, body)
 	}
 }
