@@ -108,6 +108,12 @@ func confJSON(method, path, body, remote string) *http.Request {
 	return r
 }
 
+// confTwinPair names one uuid's OWNER seat and its read-only TWIN seat, as the
+// one-writer-per-uuid rail sees them ("", "" when no uuid is live twice). A hook:
+// the rail (panes_rails.go) sets it when it lands; until then the twin probe is
+// UNKNOWN, never green, and changes no verdict it cannot exercise.
+var confTwinPair = func() (owner, twin string) { return "", "" }
+
 // confProbes — the contract clauses that were broken in practice on 2026-12-21.
 func confProbes() []confProbe {
 	return []confProbe{
@@ -174,6 +180,23 @@ func confProbes() []confProbe {
 				return r, ""
 			},
 			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:off-box-read") },
+		},
+		{
+			// one-writer-per-uuid (ledger #11614): a uuid live in two seats has ONE
+			// owner (the first seat that declared it); the other pane is a read-only
+			// twin. A write whose declared actor is the TWIN must be refused even
+			// without a seat key. Exercised only when a twin exists; otherwise UNKNOWN.
+			name: "twin-write-readonly", arm: "witness",
+			build: func(string) (*http.Request, string) {
+				_, twin := confTwinPair()
+				if twin == "" {
+					return nil, "no uuid is live in two seats — nothing to exercise"
+				}
+				r := confJSON("POST", "/panes/send", `{"panes":["`+confNoPane+`"],"text":"conformance probe (no-op target)"}`, confLoopback)
+				r.Header.Set("X-8-Actor", twin) // the uuid's NON-owner seat
+				return r, ""
+			},
+			judge: func(rec *httptest.ResponseRecorder) (string, string) { return refusedBy(rec, "rail:twin-readonly") },
 		},
 		{
 			name: "image-shaped-action-get", arm: "host",
