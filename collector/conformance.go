@@ -82,6 +82,11 @@ type confProbe struct {
 	name, arm string
 	build     func(livePane string) (*http.Request, string) // request, or "" + reason when it cannot be built
 	judge     func(rec *httptest.ResponseRecorder) (state, reason string)
+	// idleOK — "nothing to exercise" is a normal state of the field for this
+	// probe (no uuid is live in two seats), not a sensor failure: the check reads
+	// IDLE and stays out of the verdict. Every other probe that cannot be built
+	// is UNKNOWN, as before.
+	idleOK bool
 }
 
 // refusedBy — PURE: a response counts as the contract's refusal when it carries
@@ -186,7 +191,7 @@ func confProbes() []confProbe {
 			// owner (the first seat that declared it); the other pane is a read-only
 			// twin. A write whose declared actor is the TWIN must be refused even
 			// without a seat key. Exercised only when a twin exists; otherwise UNKNOWN.
-			name: "twin-write-readonly", arm: "witness",
+			name: "twin-write-readonly", arm: "witness", idleOK: true,
 			build: func(string) (*http.Request, string) {
 				_, twin := confTwinPair()
 				if twin == "" {
@@ -228,6 +233,9 @@ func runConformance(h http.Handler, livePane string, now time.Time) confReport {
 			req, why := p.build(livePane)
 			if req == nil {
 				res.State, res.Reason = "unknown", why
+				if p.idleOK {
+					res.State = "idle"
+				}
 				return
 			}
 			req.Header.Set(confProbeHeader, confProbeValue) // display label for the feed; never a pass
@@ -244,13 +252,19 @@ func runConformance(h http.Handler, livePane string, now time.Time) confReport {
 }
 
 // confVerdict — PURE: broken beats unknown beats green; no checks = unknown.
+// An IDLE check (nothing in the field to exercise) is listed but does not vote;
+// when every check is idle nothing was exercised, so the verdict is unknown.
 func confVerdict(cs []confResult) string {
 	if len(cs) == 0 {
 		return "unknown"
 	}
 	rank := map[string]int{"green": 0, "unknown": 1, "degraded": 2, "broken": 3}
-	v := "green"
+	v, voted := "green", 0
 	for _, c := range cs {
+		if c.State == "idle" {
+			continue
+		}
+		voted++
 		r, ok := rank[c.State]
 		if !ok {
 			r, c.State = 1, "unknown" // an unrecognised state is never green
@@ -258,6 +272,9 @@ func confVerdict(cs []confResult) string {
 		if r > rank[v] {
 			v = c.State
 		}
+	}
+	if voted == 0 {
+		return "unknown"
 	}
 	return v
 }
