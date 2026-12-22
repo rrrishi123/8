@@ -156,8 +156,8 @@ describe('probes', () => {
     stub(() => 100, () => series[Math.min(i, series.length - 1)], posts);
     for (i = 0; i < series.length; i++) await __probeForTests();
     const v = __viewForTests();
-    expect(v.selfHeapFloorMB).toBe(58);    // min of the last 4 reads (58, 98, 81, 119) → 58
-    expect(v.selfLevel).toBe(0);           // 58/200 = ok; the instant 168 would have read 'shed'
+    expect(v.selfHeapFloorMB).toBe(81);    // min of the LAST 4 reads (98, 81, 119, 168) → 81
+    expect(v.selfLevel).toBe(0);           // 81/200 = ok; the instant 168 would have read 'shed'
     expect(v.selfHeapMB).toBe(168);        // the tile still shows the instant beside the floor
     expect(posts.length).toBe(0);
   });
