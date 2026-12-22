@@ -29,6 +29,9 @@ func TestConfVerdict(t *testing.T) {
 		"degraded > unknown": {[]confResult{g, u, {State: "degraded"}}, "degraded"},
 		"broken > degraded":  {[]confResult{{State: "degraded"}, b}, "broken"},
 		"strange is unknown": {[]confResult{g, {State: "weird"}}, "unknown"},
+		"idle does not vote": {[]confResult{g, {State: "idle"}}, "green"},
+		"idle hides nothing": {[]confResult{{State: "idle"}, b}, "broken"},
+		"all idle = unknown": {[]confResult{{State: "idle"}}, "unknown"},
 	} {
 		if got := confVerdict(c.in); got != c.want {
 			t.Errorf("%s: confVerdict = %q, want %q", name, got, c.want)
@@ -336,11 +339,49 @@ func twinCheck(rep confReport) confResult {
 }
 
 // No uuid live twice: nothing to exercise, so the check is UNKNOWN — never green.
-func TestTwinProbe_UnknownWithoutATwin(t *testing.T) {
+// No uuid live twice: nothing to exercise, so the check is IDLE — listed with
+// its reason, never green, and it does not pull a green hub's verdict to unknown.
+func TestTwinProbe_IdleWithoutATwin(t *testing.T) {
 	withTwin(t, "", "")
-	c := twinCheck(runConformance(strictHub(), "%1", time.Now()))
-	if c.State != "unknown" || !strings.Contains(c.Reason, "two seats") {
+	rep := runConformance(strictHub(), "%1", time.Now())
+	c := twinCheck(rep)
+	if c.State != "idle" || !strings.Contains(c.Reason, "two seats") {
 		t.Fatalf("no twin: %+v", c)
+	}
+	if rep.Verdict != "green" {
+		t.Fatalf("an idle twin check moved a green hub's verdict to %q", rep.Verdict)
+	}
+}
+
+// THE REAL RAIL (twin_rail.go), not a fake hub: repos-0b's two-seat fixture, the
+// owner declares first, the twin second; liveTwinPair finds the pair, and the
+// probe — the twin's keyless write through the real middleware chain into the
+// real handlePanesSend — is refused rail:twin-readonly, so the check is green.
+func TestTwinProbe_GreenAgainstTheRealRail(t *testing.T) {
+	rig := newTwinRig(t)
+	saved := confTwinPair
+	confTwinPair = liveTwinPair
+	t.Cleanup(func() { confTwinPair = saved })
+	if owner, twin := liveTwinPair(); owner != "" || twin != "" {
+		t.Fatalf("before any declaration the pair must be empty, got %q/%q", owner, twin)
+	}
+	if code, _ := rig.declare("a/%1", ""); code != http.StatusOK {
+		t.Fatalf("owner declare: %d", code)
+	}
+	if code, _ := rig.declare("b/%2", ""); code != http.StatusOK {
+		t.Fatalf("twin declare: %d", code)
+	}
+	owner, twin := liveTwinPair()
+	if owner != "a/%1" || twin != "b/%2" {
+		t.Fatalf("liveTwinPair = %q/%q, want a/%%1 / b/%%2", owner, twin)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panes/send", rig.c.handlePanesSend)
+	cockpit := cockpitOrigins(nil, ":7070")
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(mux))))
+	c := twinCheck(runConformance(chain, "%1", time.Now()))
+	if c.State != "green" || !strings.Contains(c.Evidence, "rail:twin-readonly") || !strings.Contains(c.Evidence, "a/%1") {
+		t.Fatalf("real rail: %+v", c)
 	}
 }
 
