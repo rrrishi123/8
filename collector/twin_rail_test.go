@@ -7,11 +7,20 @@ package main
 // is a READ-ONLY TWIN: it reads everything, writes nothing, and every refusal
 // names the owner so the twin SEES who holds the pen.
 //
-// TEST-FIRST: these cases are the contract pmf's reference patch in
-// panes_rails must meet; they are RED until it lands (by design). Field and
+// THE RESOLUTION (conductor #11621, reviewed #11622): write-ownership IS the
+// live ephemeral key for the uuid — the first seat to mint owns the write; a
+// twin without the owner's key is read-only (rail:twin-readonly); when the
+// owner's seat dies its key is dead too and the twin may mint and claim.
+// Liveness-driven handoff, no manual release, no first-vs-last bookkeeping.
+// Whether a twin may hold a key of its own at all (sibling-1's GAP A) is left
+// to the patch: these cases hold under BOTH answers — a twin's write with a
+// twin-bound key is rail:twin-readonly; with no seat-bound key at all it may
+// read rail:twin-unproven (pmf #11620) or rail:twin-readonly.
+//
+// TEST-FIRST: RED until pmf's reference patch lands (by design). Field and
 // rail names proposed here (twin_of, owner_pane, rail:twin-readonly) are the
-// ones higgs's conformance probe (#11614) and sibling-1's ledger-throat cases
-// (#11615) use; change them in one place if the patch chooses others.
+// ones higgs's conformance probe (#11614/#11623) and sibling-1's ledger-throat
+// cases (#11615) use; change them in one place if the patch chooses others.
 //
 // Fixture: a fake tmux with pane %1 on server a (the default, bare ids) and
 // pane %2 on server b ("b/%2"), BOTH claude, both carrying uuid twinUUID.
@@ -201,9 +210,9 @@ func TestTwinRail_SecondSeatIsAReadOnlyTwin(t *testing.T) {
 	if tw, _ := m["twin_of"].(string); tw != "%1" {
 		t.Fatalf("the twin must be told whose twin it is: twin_of=%q (body %v)", tw, m)
 	}
-	if keyOf(m) == "" {
-		t.Fatalf("a twin still gets a key (it proves the twin seat for reads and for its own refusals): %v", m)
-	}
+	// whether a twin is given a key of its own is the patch's call (GAP A); what
+	// is NOT optional: if it gets one, that key must never prove the OWNER's seat
+	// (case 5), and its writes stay refused (case 3) with or without it.
 	rows := r.identityRows()
 	if row := rows["b/%2"]; row == nil || row["twin_of"] != "%1" {
 		t.Fatalf("/identity must list b/%%2 as twin_of %%1: %v", row)
@@ -234,9 +243,9 @@ func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 	r := newTwinRig(t)
 	_, owner := r.declare("%1", "")
 	_, twin := r.declare("b/%2", "")
-	k1, k2 := keyOf(owner), keyOf(twin)
-	if k1 == "" || k2 == "" {
-		t.Fatalf("keys: owner=%q twin=%q", k1, k2)
+	k1, k2 := keyOf(owner), keyOf(twin) // k2 may be "" (GAP A): the twin then writes with no key at all
+	if k1 == "" {
+		t.Fatalf("the owner must hold a key: %v", owner)
 	}
 	// reads pass for the twin
 	if code, _ := r.write(http.MethodGet, "/work", "", "b/%2", k2); code != http.StatusOK {
@@ -250,11 +259,12 @@ func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 		t.Helper()
 		why, _ := m["error"].(string)
 		detail, _ := m["why"].(string)
-		if code != http.StatusForbidden || why != "rail:twin-readonly" {
-			t.Fatalf("%s by the twin must be 403 rail:twin-readonly, got %d %q (%v)", what, code, why, m)
+		wantRail := why == "rail:twin-readonly" || (k2 == "" && why == "rail:twin-unproven")
+		if code != http.StatusForbidden || !wantRail {
+			t.Fatalf("%s by the twin must be 403 rail:twin-readonly (or rail:twin-unproven when it holds no key), got %d %q (%v)", what, code, why, m)
 		}
-		if !strings.Contains(detail, "%1") {
-			t.Fatalf("%s: the refusal must name the owner seat so the twin sees who holds the pen: %q", what, detail)
+		if why == "rail:twin-readonly" && !strings.Contains(detail, "%1") {
+			t.Fatalf("%s: a twin-readonly refusal must name the owner seat so the twin sees who holds the pen: %q", what, detail)
 		}
 	}
 	code, m := r.write(http.MethodPost, "/work", `{"text":"a line from the twin","by":"twin-mind"}`, "b/%2", k2)
@@ -263,8 +273,8 @@ func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 	if code == http.StatusOK { // the pane door reports per-target verdicts; the rail may land there instead of a 403
 		if ts, ok := m["targets"].([]any); ok && len(ts) > 0 {
 			if row, ok := ts[0].(map[string]any); ok {
-				if w, _ := row["why"].(string); !strings.HasPrefix(w, "rail:twin-readonly") {
-					t.Fatalf("POST /panes/send by the twin: target verdict %v, want rail:twin-readonly", row)
+				if w, _ := row["why"].(string); !strings.HasPrefix(w, "rail:twin-") {
+					t.Fatalf("POST /panes/send by the twin: target verdict %v, want a rail:twin-* refusal", row)
 				}
 			}
 		} else {
@@ -305,13 +315,15 @@ func TestTwinRail_KeyBindsToTheSeatNotTheUUID(t *testing.T) {
 	r := newTwinRig(t)
 	_, owner := r.declare("%1", "")
 	_, twin := r.declare("b/%2", "")
-	// the twin borrows the owner's pane id but holds only its own key
-	code, m := r.write(http.MethodPost, "/work", `{"text":"borrowed seat","by":"twin-mind"}`, "%1", keyOf(twin))
-	if code == http.StatusOK {
-		t.Fatalf("a write claiming the owner's seat with the TWIN's key must not pass: %v", m)
+	// the twin borrows the owner's pane id but holds only its own key (if it was given one at all, GAP A)
+	if kt := keyOf(twin); kt != "" {
+		code, m := r.write(http.MethodPost, "/work", `{"text":"borrowed seat","by":"twin-mind"}`, "%1", kt)
+		if code == http.StatusOK {
+			t.Fatalf("a write claiming the owner's seat with the TWIN's key must not pass: %v", m)
+		}
 	}
 	// the owner's key presented from the twin's seat is not the owner writing either
-	code, m = r.write(http.MethodPost, "/work", `{"text":"borrowed key","by":"twin-mind"}`, "b/%2", keyOf(owner))
+	code, m := r.write(http.MethodPost, "/work", `{"text":"borrowed key","by":"twin-mind"}`, "b/%2", keyOf(owner))
 	if code == http.StatusOK {
 		t.Fatalf("the owner's key from the twin's seat must not pass: %v", m)
 	}
@@ -321,14 +333,16 @@ func TestTwinRail_KeyBindsToTheSeatNotTheUUID(t *testing.T) {
 	}
 }
 
-// (6) NO SILENT STEAL: while the owner's pane is live, a louder declaration
-// from the twin — even one that asks for the pen — stays a twin.
+// (6) NO SILENT STEAL: while the owner's pane is live and its key is live, a
+// repeated declaration from the twin stays a twin — precedence is the owner's
+// earliest live key, not the loudest or latest declaration.
 func TestTwinRail_NoStealWhileOwnerLive(t *testing.T) {
 	r := newTwinRig(t)
 	r.declare("%1", "")
-	code, m := r.declare("b/%2", `,"own":true`)
+	r.declare("b/%2", "")
+	code, m := r.declare("b/%2", "")
 	if code != http.StatusOK && code != http.StatusConflict {
-		t.Fatalf("a steal attempt is answered, not errored: %d %v", code, m)
+		t.Fatalf("a re-declaration is answered, not errored: %d %v", code, m)
 	}
 	if op, _ := m["owner_pane"].(string); op == "b/%2" {
 		t.Fatalf("the pen moved to the twin while the owner is live: %v", m)
@@ -339,8 +353,10 @@ func TestTwinRail_NoStealWhileOwnerLive(t *testing.T) {
 	}
 }
 
-// (7) HANDOVER ON EVIDENCE: once the owner's pane is GONE from the field, the
-// next declaring seat takes the pen; the old owner's key proves nothing now.
+// (7) HANDOVER IS LIVENESS-DRIVEN: once the owner's pane is GONE from the
+// field its key is dead with it (a key is valid only while its minting seat is
+// live — sibling-1's GAP B; a TTL alone would leave a dead owner holding the
+// pen for up to an hour), and the twin's next declaration owns.
 func TestTwinRail_HandoverWhenOwnerPaneIsGone(t *testing.T) {
 	r := newTwinRig(t)
 	_, owner := r.declare("%1", "")
@@ -362,23 +378,7 @@ func TestTwinRail_HandoverWhenOwnerPaneIsGone(t *testing.T) {
 	}
 }
 
-// (8) EXPLICIT RELEASE: the owner may hand the pen over, witnessed; the twin's
-// next declaration owns.
-func TestTwinRail_OwnerReleasesThePen(t *testing.T) {
-	r := newTwinRig(t)
-	_, owner := r.declare("%1", "")
-	r.declare("b/%2", "")
-	code, m := r.declare("%1", `,"release":true,"key":"`+keyOf(owner)+`"`)
-	if code != http.StatusOK {
-		t.Fatalf("release: %d %v", code, m)
-	}
-	code, m = r.declare("b/%2", "")
-	if op, _ := m["owner_pane"].(string); code != http.StatusOK || op != "b/%2" {
-		t.Fatalf("after a release the twin's declaration owns: %d %v", code, m)
-	}
-}
-
-// (9) ONE SOCKET, ONE SEAT PER UUID: with a single server nothing changes — a
+// (8) ONE SOCKET, ONE SEAT PER UUID: with a single server nothing changes — a
 // repeated declaration from the same pane stays the owner and no twin appears.
 func TestTwinRail_OneSocketUnchanged(t *testing.T) {
 	r := newTwinRig(t)
@@ -397,7 +397,7 @@ func TestTwinRail_OneSocketUnchanged(t *testing.T) {
 	}
 }
 
-// (10) OFF-BOX STAYS OFF: the twin door does not loosen the local-only door —
+// (9) OFF-BOX STAYS OFF: the twin door does not loosen the local-only door —
 // a stranger declaring a live uuid from the tailnet is refused before anything.
 func TestTwinRail_OffBoxDeclareStillLocalOnly(t *testing.T) {
 	r := newTwinRig(t)
