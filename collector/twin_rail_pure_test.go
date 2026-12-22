@@ -282,3 +282,33 @@ func TestHandleWorkTwinRail(t *testing.T) {
 		t.Fatalf("dead seat's key: HTTP %d %v", rec.Code, m)
 	}
 }
+
+// GAP B inside the key organ itself (sibling-1 #11622, repos-0b #11627): a
+// seat-bound key grounds nothing once its seat no longer holds the uuid — a dead
+// owner cannot ground acks from the grave for the rest of the TTL. A legacy
+// seat-less key keeps the TTL-only contract.
+func TestVerifyRequiresTheMintingSeatLive(t *testing.T) {
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	k := &keyring{now: func() time.Time { return now }, file: nil}
+	field := map[string]string{fixSeatA: twinFixUUID}
+	old := seatHoldsUUID
+	seatHoldsUUID = func(seat, uuid string) bool { return strings.EqualFold(field[seat], uuid) }
+	t.Cleanup(func() { seatHoldsUUID = old })
+	seatKeyA := k.mintSeat(twinFixUUID, fixSeatA)
+	legacy := k.mint(twinFixUUID)
+	u8 := strings.ToLower(twinFixUUID[:8])
+	if ok, _ := k.verify(seatKeyA.Key, u8); !ok {
+		t.Fatalf("a live seat's key must verify")
+	}
+	delete(field, fixSeatA) // the seat is gone from the field
+	if ok, _ := k.verify(seatKeyA.Key, u8); ok {
+		t.Fatalf("a key whose seat is gone must not verify (GAP B)")
+	}
+	if ok, _ := k.verify(legacy.Key, u8); !ok {
+		t.Fatalf("a seat-less legacy key keeps the TTL-only contract")
+	}
+	field[fixSeatA] = twinFixUUID // the seat is back (a resumed pane with the same id): the key is good again within its TTL
+	if ok, _ := k.verify(seatKeyA.Key, u8); !ok {
+		t.Fatalf("a returned seat's key verifies again")
+	}
+}

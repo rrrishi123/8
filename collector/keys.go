@@ -175,10 +175,23 @@ func (k *keyring) verify(key, uuid8 string) (grounded bool, keyID string) {
 	defer k.mu.Unlock()
 	for _, ak := range k.keys {
 		if ak.Key == key && !now.After(ak.Expires) && strings.HasPrefix(strings.ToLower(ak.UUID), strings.ToLower(uuid8)) {
+			// GAP B (sibling-1 #11622, repos-0b #11627): a seat-bound key is good
+			// only while the seat it was minted to still holds its uuid in the
+			// field — a dead owner must not ground acks from the grave for the rest
+			// of the TTL. A legacy seat-less key keeps the TTL-only contract.
+			if ak.Seat != "" && !seatHoldsUUID(ak.Seat, ak.UUID) {
+				return false, keyID
+			}
 			return true, keyID
 		}
 	}
 	return false, keyID
+}
+
+// seatHoldsUUID — is seat live with uuid right now? A var so the keyring stays
+// testable without tmux (the default reads the live pane->uuid map).
+var seatHoldsUUID = func(seat, uuid string) bool {
+	return strings.EqualFold(paneUUIDMap()[seat], uuid)
 }
 
 // live — key_ids currently valid (never the keys themselves).
