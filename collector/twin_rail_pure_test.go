@@ -19,7 +19,7 @@ const (
 	twinFixUUID = "00000000-0000-4000-8000-0000000e125a" // the twinned mind (fixture uuid, zero-prefixed)
 	soloFixUUID = "00000000-0000-4000-8000-0000000f9129" // a mind with one seat
 	fixSeatA    = "%13"
-	fixSeatB    = "fedB/%2"
+	fixSeatB    = "%14" // two seats on ONE server (two resumes in one tmux) — the one-socket test registry; the two-server spelling is repos-0b's rig
 )
 
 func fixField() map[string]string {
@@ -101,7 +101,7 @@ func TestTwinRail(t *testing.T) {
 		{one, fixSeatA, "", fixSeatA, ""},
 		// a key minted to a seat that is GONE is a ghost, even when only one seat is left (GAP B)
 		{one, fixSeatA, "", fixSeatB, "rail:twin-readonly"},
-		{two, fixSeatA, "", "fedB/%7", "rail:twin-readonly"},
+		{two, fixSeatA, "", "%15", "rail:twin-readonly"},
 		// twinned, the actor is the uuid or a name (no seat asserted)
 		{two, "", "", "", "rail:twin-unproven"},             // nobody declared, no key: nobody writes
 		{two, fixSeatA, "", "", "rail:twin-unproven"},       // owner exists, write carries no key
@@ -272,7 +272,7 @@ func TestHandleWorkTwinRail(t *testing.T) {
 		t.Fatalf("survivor write (one seat left → no rail): HTTP %d, items=%d", rec.Code, count())
 	}
 	// twinned again with a THIRD seat while A is gone: B owns (A's key is live but its seat is dead)
-	paneUUIDMap = func() map[string]string { return map[string]string{fixSeatB: twinFixUUID, "fedB/%7": twinFixUUID} }
+	paneUUIDMap = func() map[string]string { return map[string]string{fixSeatB: twinFixUUID, "%15": twinFixUUID} }
 	rec, _ = post(`{"text":"B owns after A died","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": kb.Key})
 	if rec.Code != http.StatusOK || count() != 7 {
 		t.Fatalf("B owns: HTTP %d, items=%d", rec.Code, count())
@@ -310,5 +310,122 @@ func TestVerifyRequiresTheMintingSeatLive(t *testing.T) {
 	field[fixSeatA] = twinFixUUID // the seat is back (a resumed pane with the same id): the key is good again within its TTL
 	if ok, _ := k.verify(seatKeyA.Key, u8); !ok {
 		t.Fatalf("a returned seat's key verifies again")
+	}
+}
+
+// THE TWIN WRITES NOTHING as a rule over the whole mux (sibling-1 #11615 (3)):
+// any non-read request that declares an actor in X-8-Actor is judged before the
+// handler — inbox take, the CDP door, the typed keyboards — not only the three
+// routes that read a body `by`. Reads and the declare door pass; an undeclared
+// request passes as today; the owner's proven write reaches the handler.
+func TestTwinWriteRailOverTheMux(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	oldP2U := paneUUIDMap
+	paneUUIDMap = fixField
+	t.Cleanup(func() { paneUUIDMap = oldP2U })
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	oldKeys := keys
+	keys = &keyring{now: func() time.Time { return now }, file: nil}
+	t.Cleanup(func() { keys = oldKeys })
+	oldHolds := seatHoldsUUID
+	seatHoldsUUID = func(seat, uuid string) bool { return strings.EqualFold(fixField()[seat], uuid) }
+	t.Cleanup(func() { seatHoldsUUID = oldHolds })
+	ka := keys.mintSeat(twinFixUUID, fixSeatA)
+	now = now.Add(time.Minute)
+	kb := keys.mintSeat(twinFixUUID, fixSeatB)
+
+	reached := 0
+	h := twinWriteRail(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached++; w.WriteHeader(http.StatusOK) }))
+	call := func(method, path, actor, key string) (int, map[string]any) {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"action":"take","id":1}`))
+		req.RemoteAddr = "127.0.0.1:50000"
+		if actor != "" {
+			req.Header.Set("X-8-Actor", actor)
+		}
+		if key != "" {
+			req.Header.Set("X-8-Key", key)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	// the twin seat on the inbox, with its own key: refused, owner named, handler never ran
+	if code, m := call(http.MethodPost, "/inbox", fixSeatB, kb.Key); code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || m["owner_pane"] != fixSeatA || m["path"] != "/inbox" || reached != 0 {
+		t.Fatalf("twin take: %d %v reached=%d", code, m, reached)
+	}
+	// the uuid on the CDP door with no key: unproven
+	if code, m := call(http.MethodPost, "/run", twinFixUUID, ""); code != http.StatusForbidden || m["error"] != "rail:twin-unproven" || reached != 0 {
+		t.Fatalf("keyless CDP write: %d %v", code, m)
+	}
+	// the twin's key on a typed keyboard, signing the uuid: readonly
+	if code, m := call(http.MethodPost, "/tmuxsend", twinFixUUID, kb.Key); code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || reached != 0 {
+		t.Fatalf("twin keyboard: %d %v", code, m)
+	}
+	// the owner, proven: reaches the handler
+	if code, _ := call(http.MethodPost, "/inbox", twinFixUUID, ka.Key); code != http.StatusOK || reached != 1 {
+		t.Fatalf("owner take: %d reached=%d", code, reached)
+	}
+	// reads pass for the twin; the declare door passes for the twin; undeclared passes; a solo mind passes keyless
+	for _, c := range []struct{ method, path, actor, key string }{
+		{http.MethodGet, "/work", fixSeatB, kb.Key},
+		{http.MethodGet, "/panes", twinFixUUID, ""},
+		{http.MethodPost, "/identity", twinFixUUID, ""},
+		{http.MethodPost, "/inbox", "", ""},
+		{http.MethodPost, "/inbox", soloFixUUID, ""},
+		{http.MethodPost, "/inbox", "%81", ""},
+	} {
+		before := reached
+		if code, m := call(c.method, c.path, c.actor, c.key); code != http.StatusOK || reached != before+1 {
+			t.Fatalf("%s %s as %q must pass: %d %v", c.method, c.path, c.actor, code, m)
+		}
+	}
+}
+
+// A refused twin ack leaves the owner's ack standing (sibling-1 #11618: ackKey
+// dedupes by uuid, so a twin's ack would otherwise REPLACE the owner's).
+func TestTwinAckCannotReplaceTheOwners(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	writeWork([]workItem{{ID: 7, Text: "needs two", Kind: "task", Status: "todo", By: "%81", Need: 2}})
+	oldP2U := paneUUIDMap
+	paneUUIDMap = fixField
+	t.Cleanup(func() { paneUUIDMap = oldP2U })
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	oldKeys := keys
+	keys = &keyring{now: func() time.Time { return now }, file: nil}
+	t.Cleanup(func() { keys = oldKeys })
+	oldHolds := seatHoldsUUID
+	seatHoldsUUID = func(seat, uuid string) bool { return strings.EqualFold(fixField()[seat], uuid) }
+	t.Cleanup(func() { seatHoldsUUID = oldHolds })
+	ka := keys.mintSeat(twinFixUUID, fixSeatA)
+	now = now.Add(time.Minute)
+	kb := keys.mintSeat(twinFixUUID, fixSeatB)
+	c := &collector{}
+	by := "pmf (" + twinFixUUID + ") fed-A %13"
+	post := func(body, key string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/work", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-8-Key", key)
+		c.handleWork(rec, req)
+		return rec.Code
+	}
+	acks := func() int {
+		var items []workItem
+		b, _ := os.ReadFile(workFile())
+		_ = json.Unmarshal(b, &items)
+		for _, it := range items {
+			if it.ID == 7 {
+				return len(it.Acks)
+			}
+		}
+		return -1
+	}
+	if code := post(`{"id":7,"ack":"agree","by":"`+by+`"}`, ka.Key); code != http.StatusOK || acks() != 1 {
+		t.Fatalf("owner ack: %d acks=%d", code, acks())
+	}
+	if code := post(`{"id":7,"ack":"disagree","by":"`+by+`"}`, kb.Key); code != http.StatusForbidden || acks() != 1 {
+		t.Fatalf("twin ack must be refused and replace nothing: %d acks=%d", code, acks())
 	}
 }

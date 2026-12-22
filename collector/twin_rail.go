@@ -44,6 +44,7 @@ package main
 // Every refusal names the owner, so the twin SEES who holds the pen.
 
 import (
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"sort"
@@ -275,6 +276,38 @@ func twinRailFor(r *http.Request, bodyKey, actor string) (why, owner string) {
 		asserted = canonPane(a)
 	}
 	return twinRail(seats, owner, asserted, keySeat), owner
+}
+
+// twinWriteRail — THE TWIN WRITES NOTHING, as a rule over the whole mux, not a
+// list of routes (sibling-1 #11615 (3): inbox take/decline, acks, the CDP
+// door, the typed keyboards…). Every non-read request that DECLARES an actor
+// in X-8-Actor is judged here before any handler runs; the body-declared
+// forms (`by`, `key`) are judged again inside POST /work, which reads them.
+// Exempt: reads (GET/HEAD/OPTIONS) — the twin reads everything — and POST
+// /identity, the declare door, which a twin must reach to become a proven
+// reader at all. An undeclared request passes as today.
+func twinWriteRail(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		actor := strings.TrimSpace(r.Header.Get("X-8-Actor"))
+		if actor == "" || r.URL.Path == "/identity" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if why, owner := twinRailFor(r, "", actor); why != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			body := twinRefusal(why, owner)
+			body["path"] = r.URL.Path
+			_ = json.NewEncoder(w).Encode(body)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // twinRefusal — the one JSON body every twin refusal carries: the rail, the

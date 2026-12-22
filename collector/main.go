@@ -5311,8 +5311,8 @@ func main() {
 	// seamless instead of a blip. (The audit's closest-to-broken finding.)
 	// originRail sits INSIDE the witness: a foreign page's write is a witnessed
 	// act that is then refused with its rail named — seen, not hidden.
-	hubAuthOn = *token != ""                                                                        // panes_rails.go offBoxKeyboard: with a token, auth() below has proven every off-box caller
-	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, readRail(mux))))) // #616: receipts on everything
+	hubAuthOn = *token != ""                                                                                       // panes_rails.go offBoxKeyboard: with a token, auth() below has proven every off-box caller
+	handler := cors(allow, cockpit, auth(*token, witnessEvery(originRail(cockpit, readRail(twinWriteRail(mux)))))) // #616: receipts on everything
 	var ln net.Listener
 	var lerr error
 	for i := 0; i < 30; i++ {
