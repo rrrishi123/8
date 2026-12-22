@@ -310,7 +310,10 @@ func twinRailFor(r *http.Request, bodyKey, actor string) (why, owner string) {
 // proves itself the documented way, {"key":…} with no header, must not be
 // refused one layer above the door that would have proven it. /identity is the
 // declare door a twin must reach to become a proven reader at all.
-var twinRailInHandler = map[string]bool{"/identity": true, "/work": true, "/panes/send": true, "/manifest": true}
+// Keyed by METHOD + PATH (sibling-1 #11657, n=3): only the DELETE branch of
+// /manifest judges itself; POST /manifest (declare a tab intent — room pressure
+// and a tab slot) carries no body key and is judged here by the header.
+var twinRailInHandler = map[string]bool{"POST /identity": true, "POST /work": true, "POST /panes/send": true, "DELETE /manifest": true}
 
 func twinWriteRail(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +323,7 @@ func twinWriteRail(next http.Handler) http.Handler {
 			return
 		}
 		actor := strings.TrimSpace(r.Header.Get("X-8-Actor"))
-		if actor == "" || twinRailInHandler[r.URL.Path] {
+		if actor == "" || twinRailInHandler[r.Method+" "+r.URL.Path] {
 			next.ServeHTTP(w, r)
 			return
 		}

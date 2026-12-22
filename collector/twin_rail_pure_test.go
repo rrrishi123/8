@@ -516,3 +516,55 @@ func TestTwinRailThroatsAndOffBox(t *testing.T) {
 		t.Fatalf("off-box tokened owner: %d reached=%d", code, reached)
 	}
 }
+
+// sibling-1 #11657 (n=3 with repos-0b #11659, higgs #11660): the exemption is
+// keyed by METHOD + PATH. Only DELETE /manifest judges itself; POST /manifest
+// (a tab intent — room pressure and a tab slot) is judged by the wrapper, so a
+// twin cannot declare intents while the owner can.
+func TestTwinCannotDeclareManifestIntent(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	oldP2U := paneUUIDMap
+	paneUUIDMap = fixField
+	t.Cleanup(func() { paneUUIDMap = oldP2U })
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	oldKeys := keys
+	keys = &keyring{now: func() time.Time { return now }, file: nil}
+	t.Cleanup(func() { keys = oldKeys })
+	oldHolds := seatHoldsUUID
+	seatHoldsUUID = func(seat, uuid string) bool { return strings.EqualFold(fixField()[seat], uuid) }
+	t.Cleanup(func() { seatHoldsUUID = oldHolds })
+	ka := keys.mintSeat(twinFixUUID, fixSeatA)
+	now = now.Add(time.Minute)
+	kb := keys.mintSeat(twinFixUUID, fixSeatB)
+
+	c := &collector{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manifest", c.handleManifest)
+	h := twinWriteRail(mux)
+	post := func(key string) (int, map[string]any) {
+		req := httptest.NewRequest(http.MethodPost, "/manifest", strings.NewReader(`{"agent":"twin-mind","why":"a tab"}`))
+		req.RemoteAddr = "127.0.0.1:1"
+		req.Header.Set("X-8-Actor", twinFixUUID)
+		req.Header.Set("X-8-Key", key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	pending := func() int { c.tmu.Lock(); defer c.tmu.Unlock(); return len(c.pendOpen) }
+	// the twin: refused by the wrapper, nothing declared
+	if code, m := post(kb.Key); code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || m["owner_pane"] != fixSeatA || pending() != 0 {
+		t.Fatalf("twin POST /manifest: %d %v pending=%d", code, m, pending())
+	}
+	// the owner: the intent is declared
+	if code, m := post(ka.Key); code != http.StatusOK || pending() != 1 {
+		t.Fatalf("owner POST /manifest: %d %v pending=%d", code, m, pending())
+	}
+	// the exemption table says exactly which doors judge themselves
+	for k, want := range map[string]bool{"POST /work": true, "POST /panes/send": true, "POST /identity": true, "DELETE /manifest": true, "POST /manifest": false, "POST /inbox": false, "GET /work": false} {
+		if twinRailInHandler[k] != want {
+			t.Errorf("twinRailInHandler[%q] = %v, want %v", k, twinRailInHandler[k], want)
+		}
+	}
+}
