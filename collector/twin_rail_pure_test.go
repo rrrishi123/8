@@ -367,6 +367,20 @@ func TestTwinWriteRailOverTheMux(t *testing.T) {
 	if code, _ := call(http.MethodPost, "/inbox", twinFixUUID, ka.Key); code != http.StatusOK || reached != 1 {
 		t.Fatalf("owner take: %d reached=%d", code, reached)
 	}
+	// OFF LOOPBACK the twin rail does not exist (higgs #11646): a caller from the tailnet
+	// naming a twinned uuid's seat reaches the handler, whose foreign-actor / off-box
+	// rails are the refusal it must hear -- the offbox-spoof-live-pane probe depends on it
+	{
+		req := httptest.NewRequest(http.MethodPost, "/panes/send", strings.NewReader(`{"panes":["%999999"],"text":"x"}`))
+		req.RemoteAddr = "100.64.0.9:5555"
+		req.Header.Set("X-8-Actor", fixSeatB)
+		rec := httptest.NewRecorder()
+		before := reached
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || reached != before+1 {
+			t.Fatalf("off-box caller must pass the twin rail to the handler's own rails: %d", rec.Code)
+		}
+	}
 	// reads pass for the twin; the declare door passes for the twin; undeclared passes; a solo mind passes keyless
 	for _, c := range []struct{ method, path, actor, key string }{
 		{http.MethodGet, "/work", fixSeatB, kb.Key},
@@ -427,5 +441,78 @@ func TestTwinAckCannotReplaceTheOwners(t *testing.T) {
 	}
 	if code := post(`{"id":7,"ack":"disagree","by":"`+by+`"}`, kb.Key); code != http.StatusForbidden || acks() != 1 {
 		t.Fatalf("twin ack must be refused and replace nothing: %d acks=%d", code, acks())
+	}
+}
+
+// sibling-1 #11651: the wrapper cannot see a body key, so the three throats that
+// read `key` from the body judge themselves — an owner proving itself the
+// documented way ({"key":…}, no header) through the mux is inscribed, not
+// refused one layer above the door. repos-0b #11650: off-box on a tokenless hub
+// the twin rule is silent (the handler's own rails speak); with a token, auth()
+// has proven the caller and the twin rule applies to it.
+func TestTwinRailThroatsAndOffBox(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	writeWork([]workItem{{ID: 1, Text: "open", Kind: "task", Status: "todo", By: "%81"}})
+	oldP2U := paneUUIDMap
+	paneUUIDMap = fixField
+	t.Cleanup(func() { paneUUIDMap = oldP2U })
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	oldKeys := keys
+	keys = &keyring{now: func() time.Time { return now }, file: nil}
+	t.Cleanup(func() { keys = oldKeys })
+	oldHolds := seatHoldsUUID
+	seatHoldsUUID = func(seat, uuid string) bool { return strings.EqualFold(fixField()[seat], uuid) }
+	t.Cleanup(func() { seatHoldsUUID = oldHolds })
+	oldAuth := hubAuthOn
+	t.Cleanup(func() { hubAuthOn = oldAuth })
+	ka := keys.mintSeat(twinFixUUID, fixSeatA)
+	now = now.Add(time.Minute)
+	kb := keys.mintSeat(twinFixUUID, fixSeatB)
+
+	c := &collector{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/work", c.handleWork)
+	reached := 0
+	mux.HandleFunc("/inbox", func(w http.ResponseWriter, r *http.Request) { reached++; w.WriteHeader(http.StatusOK) })
+	h := twinWriteRail(mux)
+	call := func(path, body, remote string, hdr map[string]string) (int, map[string]any) {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.RemoteAddr = remote
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	count := func() int {
+		var items []workItem
+		b, _ := os.ReadFile(workFile())
+		_ = json.Unmarshal(b, &items)
+		return len(items)
+	}
+	by := "pmf (" + twinFixUUID + ") fed-A %13"
+	// the owner, body key only, through the mux: inscribed
+	if code, m := call("/work", `{"text":"owner by body key","by":"`+by+`","key":"`+ka.Key+`"}`, "127.0.0.1:1", map[string]string{"X-8-Actor": twinFixUUID}); code != http.StatusOK || count() != 2 {
+		t.Fatalf("owner body-key write through the mux: %d %v items=%d", code, m, count())
+	}
+	// the twin, body key only, through the mux: the HANDLER refuses it (not the wrapper), owner named
+	if code, m := call("/work", `{"text":"twin by body key","by":"`+by+`","key":"`+kb.Key+`"}`, "127.0.0.1:1", map[string]string{"X-8-Actor": twinFixUUID}); code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || m["owner_pane"] != fixSeatA || count() != 2 {
+		t.Fatalf("twin body-key write: %d %v items=%d", code, m, count())
+	}
+	// OFF-BOX, tokenless hub: the twin rule is silent — the request reaches the handler (whose own rails judge it)
+	hubAuthOn = false
+	if code, _ := call("/inbox", `{}`, "100.64.0.9:5555", map[string]string{"X-8-Actor": fixSeatB, "X-8-Key": kb.Key}); code != http.StatusOK || reached != 1 {
+		t.Fatalf("off-box tokenless twin: %d reached=%d (must reach the handler)", code, reached)
+	}
+	// OFF-BOX, tokened hub: auth() has proven the caller, so the twin rule applies — the twin is refused, the owner passes
+	hubAuthOn = true
+	if code, m := call("/inbox", `{}`, "100.64.0.9:5555", map[string]string{"X-8-Actor": fixSeatB, "X-8-Key": kb.Key}); code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || reached != 1 {
+		t.Fatalf("off-box tokened twin: %d %v reached=%d", code, m, reached)
+	}
+	if code, _ := call("/inbox", `{}`, "100.64.0.9:5555", map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": ka.Key}); code != http.StatusOK || reached != 2 {
+		t.Fatalf("off-box tokened owner: %d reached=%d", code, reached)
 	}
 }

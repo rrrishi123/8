@@ -253,6 +253,18 @@ func twinOf(pane, uuid string, p2u map[string]string) string {
 // (why, owner): why "" = allowed; owner names the writing seat so a refusal can
 // say who holds the pen. Reads the live field once.
 func twinRailFor(r *http.Request, bodyKey, actor string) (why, owner string) {
+	// LOOPBACK ONLY (higgs #11646): the twin rail tells two seats of one uuid
+	// apart, and both seats are local processes on this box. A caller off
+	// loopback is no seat of this hub whatever actor it names — it answers to
+	// rail:foreign-actor / rail:off-box-keyboard / auth(), which must stay the
+	// refusal it hears (the offbox-spoof-live-pane conformance probe reads
+	// exactly that; a twinned uuid's seat as the borrowed pane must not change it).
+	// With a token (hubAuthOn), auth() has already proven an off-box caller, so
+	// the twin rule applies to it as to a local one (repos-0b #11650): a tokened
+	// remote owner's writes are judged, a tokened remote twin's are refused.
+	if r == nil || (!isLoopbackAddr(r.RemoteAddr) && !hubAuthOn) {
+		return "", ""
+	}
 	p2u := paneUUIDMap()
 	uuid := twinUUIDFor(actor, p2u, func(label string) string {
 		if u := declaredUUID(label); u != "" {
@@ -292,6 +304,14 @@ func twinRailFor(r *http.Request, bodyKey, actor string) (why, owner string) {
 // Exempt: reads (GET/HEAD/OPTIONS) — the twin reads everything — and POST
 // /identity, the declare door, which a twin must reach to become a proven
 // reader at all. An undeclared request passes as today.
+// twinRailInHandler — paths the wrapper leaves to their handler (sibling-1
+// #11651): the wrapper cannot see a BODY key, and these three read `key` from
+// the body and run twinRailFor themselves with both spellings — an owner that
+// proves itself the documented way, {"key":…} with no header, must not be
+// refused one layer above the door that would have proven it. /identity is the
+// declare door a twin must reach to become a proven reader at all.
+var twinRailInHandler = map[string]bool{"/identity": true, "/work": true, "/panes/send": true, "/manifest": true}
+
 func twinWriteRail(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -300,7 +320,7 @@ func twinWriteRail(next http.Handler) http.Handler {
 			return
 		}
 		actor := strings.TrimSpace(r.Header.Get("X-8-Actor"))
-		if actor == "" || r.URL.Path == "/identity" {
+		if actor == "" || twinRailInHandler[r.URL.Path] {
 			next.ServeHTTP(w, r)
 			return
 		}
