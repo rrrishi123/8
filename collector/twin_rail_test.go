@@ -85,7 +85,7 @@ func newTwinRig(t *testing.T) *twinRig {
 	t.Cleanup(func() { tmuxBin = oldTmux })
 	withSockets(t, []tmuxSock{{Name: "a", Path: filepath.Join(home, "sockA")}, {Name: "b", Path: filepath.Join(home, "sockB")}})
 	oldMap := paneUUIDMap
-	paneUUIDMap = func() map[string]string { return map[string]string{"%1": twinUUID, "b/%2": twinUUID} }
+	paneUUIDMap = func() map[string]string { return map[string]string{"a/%1": twinUUID, "b/%2": twinUUID} }
 	t.Cleanup(func() { paneUUIDMap = oldMap })
 	declMu.Lock()
 	oldDecl := declared
@@ -156,7 +156,7 @@ func (r *twinRig) write(method, path, body, actor, key string) (int, map[string]
 		req.Header.Set("X-8-Key", key)
 	}
 	rec := httptest.NewRecorder()
-	switch path {
+	switch strings.SplitN(path, "?", 2)[0] { // route on the path, not its query
 	case "/work":
 		r.c.handleWork(rec, req)
 	case "/panes/send":
@@ -179,18 +179,18 @@ func keyOf(m map[string]any) string { k, _ := m["key"].(string); return k }
 // (socket + pane), says so in the response, and mints the owner's key.
 func TestTwinRail_FirstSeatOwns(t *testing.T) {
 	r := newTwinRig(t)
-	code, m := r.declare("%1", "")
+	code, m := r.declare("a/%1", "")
 	if code != http.StatusOK || keyOf(m) == "" {
 		t.Fatalf("owner declare: code=%d body=%v", code, m)
 	}
-	if op, _ := m["owner_pane"].(string); op != "%1" {
+	if op, _ := m["owner_pane"].(string); op != "a/%1" {
 		t.Fatalf("the first declaring seat must be named the owner: owner_pane=%q (body %v)", op, m)
 	}
 	if _, twin := m["twin_of"]; twin {
 		t.Fatalf("the owner is nobody's twin: %v", m)
 	}
 	rows := r.identityRows()
-	if row := rows["%1"]; row == nil || row["twin_of"] != nil {
+	if row := rows["a/%1"]; row == nil || row["twin_of"] != nil {
 		t.Fatalf("/identity must list %%1 as the owner (no twin_of): %v", row)
 	}
 }
@@ -200,24 +200,24 @@ func TestTwinRail_FirstSeatOwns(t *testing.T) {
 // TWIN seat — never the owner's.
 func TestTwinRail_SecondSeatIsAReadOnlyTwin(t *testing.T) {
 	r := newTwinRig(t)
-	if code, _ := r.declare("%1", ""); code != http.StatusOK {
+	if code, _ := r.declare("a/%1", ""); code != http.StatusOK {
 		t.Fatalf("owner declare: %d", code)
 	}
 	code, m := r.declare("b/%2", "")
 	if code != http.StatusOK {
 		t.Fatalf("the twin's declaration is accepted as a reader, got %d: %v", code, m)
 	}
-	if tw, _ := m["twin_of"].(string); tw != "%1" {
+	if tw, _ := m["twin_of"].(string); tw != "a/%1" {
 		t.Fatalf("the twin must be told whose twin it is: twin_of=%q (body %v)", tw, m)
 	}
 	// whether a twin is given a key of its own is the patch's call (GAP A); what
 	// is NOT optional: if it gets one, that key must never prove the OWNER's seat
 	// (case 5), and its writes stay refused (case 3) with or without it.
 	rows := r.identityRows()
-	if row := rows["b/%2"]; row == nil || row["twin_of"] != "%1" {
+	if row := rows["b/%2"]; row == nil || row["twin_of"] != "a/%1" {
 		t.Fatalf("/identity must list b/%%2 as twin_of %%1: %v", row)
 	}
-	if row := rows["%1"]; row == nil || row["twin_of"] != nil {
+	if row := rows["a/%1"]; row == nil || row["twin_of"] != nil {
 		t.Fatalf("the owner row must stay the owner: %v", row)
 	}
 	_, panes := r.write(http.MethodGet, "/panes", "", "", "")
@@ -226,7 +226,7 @@ func TestTwinRail_SecondSeatIsAReadOnlyTwin(t *testing.T) {
 		for _, x := range list {
 			if row, ok := x.(map[string]any); ok && row["id"] == "b/%2" {
 				found = true
-				if row["twin_of"] != "%1" {
+				if row["twin_of"] != "a/%1" {
 					t.Fatalf("/panes must carry twin_of on the twin's row: %v", row)
 				}
 			}
@@ -241,7 +241,7 @@ func TestTwinRail_SecondSeatIsAReadOnlyTwin(t *testing.T) {
 // with ONE named rail and a why that names the owner; nothing is inscribed.
 func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 	r := newTwinRig(t)
-	_, owner := r.declare("%1", "")
+	_, owner := r.declare("a/%1", "")
 	_, twin := r.declare("b/%2", "")
 	k1, k2 := keyOf(owner), keyOf(twin) // k2 may be "" (GAP A): the twin then writes with no key at all
 	if k1 == "" {
@@ -263,7 +263,7 @@ func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 		if code != http.StatusForbidden || !wantRail {
 			t.Fatalf("%s by the twin must be 403 rail:twin-readonly (or rail:twin-unproven when it holds no key), got %d %q (%v)", what, code, why, m)
 		}
-		if why == "rail:twin-readonly" && !strings.Contains(detail, "%1") {
+		if why == "rail:twin-readonly" && !strings.Contains(detail, "a/%1") {
 			t.Fatalf("%s: a twin-readonly refusal must name the owner seat so the twin sees who holds the pen: %q", what, detail)
 		}
 	}
@@ -296,9 +296,9 @@ func TestTwinRail_TwinWritesRefusedWithTheOwnerNamed(t *testing.T) {
 // owner's seat, passes the twin rail (and then meets the rails of today).
 func TestTwinRail_OwnerWritePasses(t *testing.T) {
 	r := newTwinRig(t)
-	_, owner := r.declare("%1", "")
+	_, owner := r.declare("a/%1", "")
 	r.declare("b/%2", "")
-	code, m := r.write(http.MethodPost, "/work", `{"text":"a line from the owner","by":"twin-mind"}`, "%1", keyOf(owner))
+	code, m := r.write(http.MethodPost, "/work", `{"text":"a line from the owner","by":"twin-mind"}`, "a/%1", keyOf(owner))
 	if code != http.StatusOK {
 		t.Fatalf("owner POST /work: %d %v", code, m)
 	}
@@ -313,11 +313,11 @@ func TestTwinRail_OwnerWritePasses(t *testing.T) {
 // write with a mismatched seat/key pair is refused, never promoted.
 func TestTwinRail_KeyBindsToTheSeatNotTheUUID(t *testing.T) {
 	r := newTwinRig(t)
-	_, owner := r.declare("%1", "")
+	_, owner := r.declare("a/%1", "")
 	_, twin := r.declare("b/%2", "")
 	// the twin borrows the owner's pane id but holds only its own key (if it was given one at all, GAP A)
 	if kt := keyOf(twin); kt != "" {
-		code, m := r.write(http.MethodPost, "/work", `{"text":"borrowed seat","by":"twin-mind"}`, "%1", kt)
+		code, m := r.write(http.MethodPost, "/work", `{"text":"borrowed seat","by":"twin-mind"}`, "a/%1", kt)
 		if code == http.StatusOK {
 			t.Fatalf("a write claiming the owner's seat with the TWIN's key must not pass: %v", m)
 		}
@@ -338,7 +338,7 @@ func TestTwinRail_KeyBindsToTheSeatNotTheUUID(t *testing.T) {
 // earliest live key, not the loudest or latest declaration.
 func TestTwinRail_NoStealWhileOwnerLive(t *testing.T) {
 	r := newTwinRig(t)
-	r.declare("%1", "")
+	r.declare("a/%1", "")
 	r.declare("b/%2", "")
 	code, m := r.declare("b/%2", "")
 	if code != http.StatusOK && code != http.StatusConflict {
@@ -348,7 +348,7 @@ func TestTwinRail_NoStealWhileOwnerLive(t *testing.T) {
 		t.Fatalf("the pen moved to the twin while the owner is live: %v", m)
 	}
 	rows := r.identityRows()
-	if row := rows["%1"]; row == nil || row["twin_of"] != nil {
+	if row := rows["a/%1"]; row == nil || row["twin_of"] != nil {
 		t.Fatalf("the owner must still be the owner: %v", row)
 	}
 }
@@ -359,7 +359,7 @@ func TestTwinRail_NoStealWhileOwnerLive(t *testing.T) {
 // pen for up to an hour), and the twin's next declaration owns.
 func TestTwinRail_HandoverWhenOwnerPaneIsGone(t *testing.T) {
 	r := newTwinRig(t)
-	_, owner := r.declare("%1", "")
+	_, owner := r.declare("a/%1", "")
 	r.declare("b/%2", "")
 	r.ownerGone()
 	code, m := r.declare("b/%2", "")
@@ -372,7 +372,7 @@ func TestTwinRail_HandoverWhenOwnerPaneIsGone(t *testing.T) {
 	if _, twin := m["twin_of"]; twin {
 		t.Fatalf("the new owner is nobody's twin: %v", m)
 	}
-	code, _ = r.write(http.MethodPost, "/work", `{"text":"ghost of the old owner","by":"twin-mind"}`, "%1", keyOf(owner))
+	code, _ = r.write(http.MethodPost, "/work", `{"text":"ghost of the old owner","by":"twin-mind"}`, "a/%1", keyOf(owner))
 	if code == http.StatusOK {
 		t.Fatalf("a vanished owner's key must not still write")
 	}
@@ -401,7 +401,7 @@ func TestTwinRail_OneSocketUnchanged(t *testing.T) {
 // a stranger declaring a live uuid from the tailnet is refused before anything.
 func TestTwinRail_OffBoxDeclareStillLocalOnly(t *testing.T) {
 	r := newTwinRig(t)
-	req := httptest.NewRequest(http.MethodPost, "/identity", strings.NewReader(`{"uuid":"`+twinUUID+`","name":"stranger","pane":"%1"}`))
+	req := httptest.NewRequest(http.MethodPost, "/identity", strings.NewReader(`{"uuid":"`+twinUUID+`","name":"stranger","pane":"a/%1"}`))
 	req.RemoteAddr = "100.64.0.9:5555"
 	rec := httptest.NewRecorder()
 	r.c.handleIdentity(rec, req)

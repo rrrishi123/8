@@ -124,6 +124,25 @@ func (k *keyring) seatOf(key string) string {
 	return ""
 }
 
+// seatBinding — the (seat, uuid) a LIVE key was minted to; ("", "") when the
+// key is unknown, expired or seat-less. twinRailFor uses it to see a ghost: a
+// live key whose seat no longer holds its uuid in the field.
+func (k *keyring) seatBinding(key string) (seat, uuid string) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", ""
+	}
+	now := k.now()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, ak := range k.keys {
+		if ak.Key == key && !now.After(ak.Expires) && ak.Seat != "" {
+			return ak.Seat, ak.UUID
+		}
+	}
+	return "", ""
+}
+
 // seatKeysFor — every key (live or expired) minted to a seat for uuid, in mint
 // order: seatOwner reads first-issuance and liveness from it. Secrets stay in.
 func (k *keyring) seatKeysFor(uuid string) []seatKey {

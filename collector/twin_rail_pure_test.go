@@ -16,10 +16,10 @@ import (
 // first, then the real write throat with the live field swapped in.
 
 const (
-	twinFixUUID  = "00000000-0000-4000-8000-0000000e125a" // the twinned mind (fixture uuid, zero-prefixed)
-	soloFixUUID  = "00000000-0000-4000-8000-0000000f9129" // a mind with one seat
-	fixSeatA = "%13"
-	fixSeatB = "fedB/%2"
+	twinFixUUID = "00000000-0000-4000-8000-0000000e125a" // the twinned mind (fixture uuid, zero-prefixed)
+	soloFixUUID = "00000000-0000-4000-8000-0000000f9129" // a mind with one seat
+	fixSeatA    = "%13"
+	fixSeatB    = "fedB/%2"
 )
 
 func fixField() map[string]string {
@@ -88,22 +88,36 @@ func TestSeatOwner(t *testing.T) {
 }
 
 func TestTwinRail(t *testing.T) {
+	one := []string{fixSeatA}
+	two := []string{fixSeatA, fixSeatB}
 	for _, tc := range []struct {
-		n              int
-		owner, keySeat string
-		want           string
+		seats                        []string
+		owner, assertedSeat, keySeat string
+		want                         string
 	}{
-		{1, "", "", ""},                   // one seat: no rail, keyless writes as today
-		{1, fixSeatA, fixSeatB, ""},     // one seat: even a stale foreign key is irrelevant
-		{2, "", "", "rail:twin-unproven"}, // twinned, nobody declared, no key: nobody writes
-		{2, fixSeatA, "", "rail:twin-unproven"},
-		{2, fixSeatA, fixSeatA, ""}, // the owner's key passes
-		{2, fixSeatA, fixSeatB, "rail:twin-readonly"},
-		{2, "", fixSeatB, "rail:twin-readonly"}, // a key but no owner yet (its seat died between) — still not a writer
-		{3, fixSeatA, fixSeatA, ""},
+		// one seat, one writer: keyless writes as today, with or without an asserted seat
+		{one, "", "", "", ""},
+		{one, fixSeatA, fixSeatA, "", ""},
+		{one, fixSeatA, "", fixSeatA, ""},
+		// a key minted to a seat that is GONE is a ghost, even when only one seat is left (GAP B)
+		{one, fixSeatA, "", fixSeatB, "rail:twin-readonly"},
+		{two, fixSeatA, "", "fedB/%7", "rail:twin-readonly"},
+		// twinned, the actor is the uuid or a name (no seat asserted)
+		{two, "", "", "", "rail:twin-unproven"},             // nobody declared, no key: nobody writes
+		{two, fixSeatA, "", "", "rail:twin-unproven"},       // owner exists, write carries no key
+		{two, fixSeatA, "", fixSeatA, ""},                   // the owner's key passes
+		{two, fixSeatA, "", fixSeatB, "rail:twin-readonly"}, // the twin's key
+		{two, "", "", fixSeatB, "rail:twin-readonly"},       // a live key but no owner (none declared yet): not a writer
+		// twinned, the actor asserts a seat (a pane id)
+		{two, fixSeatA, fixSeatB, "", "rail:twin-readonly"},       // the twin seat, no key: readonly, the reason a reader can act on
+		{two, fixSeatA, fixSeatB, fixSeatB, "rail:twin-readonly"}, // the twin seat with its own key
+		{two, fixSeatA, fixSeatA, "", "rail:twin-unproven"},       // claims the owner's seat, proves nothing
+		{two, fixSeatA, fixSeatA, fixSeatB, "rail:twin-readonly"}, // claims the owner's seat with the twin's key: a key proves a seat, not a uuid
+		{two, fixSeatA, fixSeatA, fixSeatA, ""},                   // the owner, proven
+		{two, "", fixSeatA, fixSeatA, "rail:twin-readonly"},       // no owner yet (its key expired): not a writer until it re-declares
 	} {
-		if got := twinRail(tc.n, tc.owner, tc.keySeat); got != tc.want {
-			t.Errorf("twinRail(%d,%q,%q) = %q, want %q", tc.n, tc.owner, tc.keySeat, got, tc.want)
+		if got := twinRail(tc.seats, tc.owner, tc.assertedSeat, tc.keySeat); got != tc.want {
+			t.Errorf("twinRail(%v,%q,%q,%q) = %q, want %q", tc.seats, tc.owner, tc.assertedSeat, tc.keySeat, got, tc.want)
 		}
 	}
 }
@@ -117,12 +131,12 @@ func TestTwinUUIDFor(t *testing.T) {
 		return ""
 	}
 	for actor, want := range map[string]string{
-		"pmf (" + twinFixUUID + ") fed-A %13":     twinFixUUID, // the ledger by-string
-		strings.ToUpper(twinFixUUID):              twinFixUUID, // a whole uuid, any case
-		twinFixUUID[:8]:                           "",       // the 8-char prefix is shared by BOTH fixture uuids: ambiguous → no rail, never a guess
+		"pmf (" + twinFixUUID + ") fed-A %13":  twinFixUUID, // the ledger by-string
+		strings.ToUpper(twinFixUUID):           twinFixUUID, // a whole uuid, any case
+		twinFixUUID[:8]:                        "",          // the 8-char prefix is shared by BOTH fixture uuids: ambiguous → no rail, never a guess
 		"%13":                                  twinFixUUID, // a pane id through the field
 		"pmf":                                  twinFixUUID, // a declared name
-		"00000000-0000-4000-8000-00000000dead": "",       // a uuid no live pane holds
+		"00000000-0000-4000-8000-00000000dead": "",          // a uuid no live pane holds
 		"nobody":                               "",
 		"":                                     "",
 	} {

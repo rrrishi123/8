@@ -195,6 +195,38 @@ func twinOwnerOf(uuid string, p2u map[string]string) (owner string, seats []stri
 	return seatOwner(seats, keys.seatKeysFor(uuid), keys.now()), seats
 }
 
+// liveTwinPair — for the conformance probe (higgs, conformance.go confTwinPair):
+// one uuid's owner seat and a read-only twin seat as the field stands, ("", "")
+// when no uuid is live twice or none of its seats has declared.
+func liveTwinPair() (owner, twin string) {
+	p2u := paneUUIDMap()
+	byUUID := map[string][]string{}
+	for pane, u := range p2u {
+		byUUID[strings.ToLower(u)] = append(byUUID[strings.ToLower(u)], pane)
+	}
+	var uuids []string
+	for u, seats := range byUUID {
+		if len(seats) > 1 {
+			uuids = append(uuids, u)
+		}
+	}
+	sort.Strings(uuids) // deterministic: the smallest twinned uuid
+	for _, u := range uuids {
+		o, seats := twinOwnerOf(u, p2u)
+		if o == "" {
+			continue
+		}
+		for _, s := range seats {
+			if s != o {
+				return o, s
+			}
+		}
+	}
+	return "", ""
+}
+
+func init() { confTwinPair = liveTwinPair }
+
 // twinOf — for /identity and /panes rows: the owner seat this pane is a
 // read-only twin of; "" when the pane is the owner, alone, or its uuid has no
 // declared owner yet.
@@ -221,14 +253,26 @@ func twinRailFor(r *http.Request, bodyKey, actor string) (why, owner string) {
 		}
 		return roleUUID(label)
 	})
+	keySeat, keyUUID := keys.seatBinding(requestKey(r, bodyKey))
 	if uuid == "" {
-		return "", "" // the actor names no live uuid: no twins to tell apart
+		// The actor names no live uuid. If the request still carries a seat-bound
+		// key whose seat no longer holds that uuid, it is a GHOST — the seat it
+		// was minted to is gone (GAP B); the key must not write from the grave.
+		if keySeat != "" && !strings.EqualFold(p2u[keySeat], keyUUID) {
+			owner, _ = twinOwnerOf(keyUUID, p2u)
+			return "rail:twin-readonly", owner
+		}
+		return "", "" // nothing to tell apart
 	}
-	keySeat := keys.seatOf(requestKey(r, bodyKey))
 	owner, seats := twinOwnerOf(uuid, p2u)
+	// The asserted seat: a pane id in the X-8-Actor header (the WHO rides the
+	// frame, #314) even when the body's `by` is a name — the seat a caller claims
+	// is judged whatever name it signs with; else the actor itself when it is one.
 	asserted := ""
-	if isSocketPaneID(strings.TrimSpace(actor)) {
-		asserted = canonPane(strings.TrimSpace(actor))
+	if h := strings.TrimSpace(r.Header.Get("X-8-Actor")); isSocketPaneID(h) {
+		asserted = canonPane(h)
+	} else if a := strings.TrimSpace(actor); isSocketPaneID(a) {
+		asserted = canonPane(a)
 	}
 	return twinRail(seats, owner, asserted, keySeat), owner
 }

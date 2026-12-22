@@ -82,7 +82,7 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 		CtxAt     string `json:"context_at,omitempty"`
 		Inspector string `json:"inspector,omitempty"`
 		Harness   string `json:"harness,omitempty"`
-		Socket    string `json:"socket,omitempty"` // tmux_sockets.go: the server this pane lives on (multi-socket witness)
+		Socket    string `json:"socket,omitempty"`  // tmux_sockets.go: the server this pane lives on (multi-socket witness)
 		TwinOf    string `json:"twin_of,omitempty"` // twin_rail.go: the OWNER seat this pane is a read-only twin of (its uuid is live in that seat too); "" = owner or alone
 	}
 	c.pmu.Lock()
