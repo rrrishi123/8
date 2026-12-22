@@ -316,6 +316,13 @@ func twinWriteRail(next http.Handler) http.Handler {
 	})
 }
 
+// isConfProbe — was this request one of the hub's own conformance probes
+// (conformance.go marks them with a header)? A refusal it earns is the hub
+// testing itself and is marked so on the feed, never hidden.
+func isConfProbe(r *http.Request) bool {
+	return r != nil && r.Header.Get(confProbeHeader) == confProbeValue
+}
+
 // twinRefusal — the one JSON body every twin refusal carries: the rail, the
 // owner (so the twin sees who holds the pen), and a why that names it.
 func twinRefusal(why, owner string) map[string]any {

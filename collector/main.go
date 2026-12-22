@@ -1522,6 +1522,9 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 		// UNVERIFIED (relay_proven.go rail:unproven-peer): "unproven". Local
 		// targets ignore it.
 		Confirm string `json:"confirm,omitempty"`
+		// Key — this caller's seat-bound key (keys.go), as POST /work takes it in
+		// the body; X-8-Key is the other spelling. The twin rail reads either.
+		Key string `json:"key,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 		http.Error(w, `{"error":"need {text, and panes[] or all:true}"}`, http.StatusBadRequest)
@@ -1542,8 +1545,10 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	actor := actorOf(r, "")
 	// ONE WRITER PER UUID (twin_rail.go): the keyboard is the second write
 	// throat. A twin seat of a uuid may not type for it; the owner's key passes.
-	if why, owner := twinRailFor(r, "", actor); why != "" {
-		c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"panes.refused","params":{"why":%q,"actor":%q,"owner":%q}}}`, why, actor, owner))
+	if why, owner := twinRailFor(r, req.Key, actor); why != "" {
+		// a conformance probe's refusal is marked on the feed (higgs #11642): it
+		// is the hub testing itself, not a twin trying the keyboard
+		c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"panes.refused","params":{"why":%q,"actor":%q,"owner":%q,"probe":%t}}}`, why, actor, owner, isConfProbe(r)))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
@@ -3390,7 +3395,7 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 		// ONE WRITER PER UUID (twin_rail.go): retracting a mind's word is a write;
 		// a read-only twin of the uuid may not do it, the owner's key may.
 		if why, owner := twinRailFor(r, "", actor); why != "" {
-			c.publish(fmt.Sprintf(`{"session":"manifest","origin":"COLLECTOR","frame":{"method":"manifest.refused","params":{"why":%q,"actor":%q,"owner":%q}}}`, why, actor, owner))
+			c.publish(fmt.Sprintf(`{"session":"manifest","origin":"COLLECTOR","frame":{"method":"manifest.refused","params":{"why":%q,"actor":%q,"owner":%q,"probe":%t}}}`, why, actor, owner, isConfProbe(r)))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))

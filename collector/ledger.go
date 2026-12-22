@@ -1147,7 +1147,7 @@ func (c *collector) handleWork(w http.ResponseWriter, r *http.Request) {
 		// is refused here, witnessed, with the owner named. A uuid with one live
 		// seat never meets this rail.
 		if why, owner := twinRailFor(r, p.Key, flipActor(p.By, r)); why != "" {
-			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"why":%q,"by":%q,"owner":%q}}}`, p.ID, why, p.By, owner))
+			c.publish(fmt.Sprintf(`{"session":"work","origin":"COLLECTOR","frame":{"method":"work.refused","params":{"id":%d,"why":%q,"by":%q,"owner":%q,"probe":%t}}}`, p.ID, why, p.By, owner, isConfProbe(r)))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
