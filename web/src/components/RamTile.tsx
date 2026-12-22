@@ -15,7 +15,7 @@ export function RamTile() {
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   const tip =
     `SEAT (weather, keys the canvas aperture): ${g.seatKnown ? `heaviest renderer ${g.seatMB}MB of ${g.seatBudgetMB}MB · level ${g.seatLevel} ${LEVEL_NAME[g.seatLevel]} · seat browser total ${g.totalMB}MB rss` : (g.seatErr ? '/rss unavailable — UNKNOWN' : 'reading…')}\n` +
-    `SELF (this tab, keys the work window; transitions inscribed): ${g.selfKnown ? `js heap ${g.selfHeapMB}MB of ${g.selfHeapBudgetMB}MB · dom nodes ${g.selfNodes} of ${DEFAULT_SELF_NODES} · level ${g.selfLevel} ${LEVEL_NAME[g.selfLevel]}` : (g.selfErr ? '/tabcost unavailable — UNKNOWN' : 'reading… (every 30s)')}\n` +
+    `SELF (this tab, keys the work window; transitions inscribed): ${g.selfKnown ? `js heap floor ${g.selfHeapFloorMB}MB (instant ${g.selfHeapMB}MB — V8 saws with GC; the level is keyed on the floor) of ${g.selfHeapBudgetMB}MB · dom nodes ${g.selfNodes} of ${DEFAULT_SELF_NODES} · level ${g.selfLevel} ${LEVEL_NAME[g.selfLevel]}` : (g.selfErr ? '/tabcost unavailable — UNKNOWN' : 'reading… (every 30s)')}\n` +
     `levels: ok <60% · lean <80% (periphery frozen, half LOD) · shed <100% (hero 1fps) · over ≥100%\nclick to set the budgets\n${top}`;
   const onClick = () => {
     const s = window.prompt('SEAT budget, MB (heaviest renderer footprint; the canvas dims above 60/80/100%)', String(g.seatBudgetMB));
@@ -28,7 +28,7 @@ export function RamTile() {
       <span className={`ram-dot ram-${seatCls}`}>●</span>
       <span className="ram-num">{g.seatKnown ? `seat ${g.seatMB}/${g.seatBudgetMB}MB` : 'seat ?'}</span>
       <span className={`ram-dot ram-${selfCls}`}>●</span>
-      <span className="ram-num">{g.selfKnown ? `self ${g.selfHeapMB}MB·${k(g.selfNodes)}` : (g.selfErr ? 'self unknown' : 'self …')}</span>
+      <span className="ram-num">{g.selfKnown ? `self ${g.selfHeapFloorMB}▾${g.selfHeapMB}MB·${k(g.selfNodes)}` : (g.selfErr ? 'self unknown' : 'self …')}</span>
     </button>
   );
 }
