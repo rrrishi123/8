@@ -1,4 +1,5 @@
-import { prepare, layout, type PreparedText } from '@chenglou/pretext';
+import { prepare, layout, clearCache as clearPretextCaches, type PreparedText } from '@chenglou/pretext';
+import { WeightedLRU } from './lru';
 import type { ReactNode } from 'react';
 import { heightOf, bumpLayout } from './cardText';
 
@@ -100,22 +101,55 @@ export function syncFontFromCSS() {
 }
 export const cardFont = () => ({ font: FONT, lineHeight: LH });
 
-const cache = new Map<string, PreparedText>();
-const CACHE_MAX = 3000;
+// BOUNDED BY WEIGHT, NOT ONLY COUNT (ledger #11600/#11601): a prepared text is
+// proportional to its text (segments + per-glyph advances), a card's text is
+// tens of KB (the work card reports every row), and the live counts/ages/states
+// inside those texts change every tick — so every tick minted a new key. At
+// 3000 entries × tens of KB the old FIFO bound was hundreds of MB; the live
+// cockpit's heap floor climbed ~4-8MB/min on exactly this (sibling-1's
+// allocation sampling: pushMeasuredTextSegment / measureAnalysis, 53% of the
+// live sample). Now: ≤ CACHE_MAX_ENTRIES prepared texts AND ≤ CACHE_MAX_CHARS
+// of source text held (a proxy for the prepared bytes), least-recently-used
+// evicted first so the ~125 live cards stay hot while churned texts leave.
+export const CACHE_MAX_ENTRIES = 512;
+export const CACHE_MAX_CHARS = 1_500_000;
+const cache = new WeightedLRU<PreparedText>(CACHE_MAX_ENTRIES, CACHE_MAX_CHARS);
+/** cache occupancy (entries, held source chars) — the RAM tile / tests read it */
+export function textCacheStats(): { entries: number; chars: number } { return { entries: cache.size, chars: cache.weight }; }
 // a late webfont (JetBrains Mono) changes every glyph advance: prepared texts
 // measured against the fallback face are wrong once it lands. Drop the cache
 // and re-layout when the document's fonts finish loading. Measured (dom)
 // cards re-report on their own — the ResizeObserver sees the reflow.
 try {
-  document.fonts?.addEventListener?.('loadingdone', () => { cache.clear(); syncFontFromCSS(); bumpLayout(); });
+  document.fonts?.addEventListener?.('loadingdone', () => { cache.clear(); clearPretextCaches(); syncFontFromCSS(); bumpLayout(); });
 } catch { /* no DOM */ }
+
+// THE LIBRARY'S OWN CACHE (sibling-1, ledger #11602): pretext keeps a
+// module-level Map(font → Map(segment → metrics)) with NO eviction, and nothing
+// in web/src ever called its clearCache(). Every distinct segment the canvas has
+// ever measured — each count, age, timestamp, id prefix, RSS figure — stays for
+// the life of the tab; card text changes every tick, so the key space is
+// unbounded. Two levers here: (1) normaliseForMeasure collapses the volatile
+// vocabulary before measuring; (2) a safety net clears the library's caches
+// every PREPARES_PER_CLEAR prepares (one re-measure pass, then clean again).
+export const PREPARES_PER_CLEAR = 2000;
+let preparesSinceClear = 0;
+
+// normaliseForMeasure — PURE: the card font is monospace (--card-font:
+// ui-monospace / JetBrains Mono), where every digit has the same advance, so a
+// text measures the same with every digit replaced by '0'. '12:34:56' and
+// '98:76:54', '1336 open' and '1337 open', '294MB' and '301MB' all become ONE
+// key and ONE set of segments instead of a new one per tick.
+export function normaliseForMeasure(text: string): string { return text.replace(/[0-9]/g, '0'); }
+
 function prepared(text: string): PreparedText {
-  const k = FONT + '\u0000' + text;
+  const t = normaliseForMeasure(text);
+  const k = FONT + '\u0000' + t;
   let p = cache.get(k);
   if (!p) {
-    p = prepare(text, FONT, { whiteSpace: 'pre-wrap' });
-    if (cache.size >= CACHE_MAX) { const first = cache.keys().next().value; if (first !== undefined) cache.delete(first); }
-    cache.set(k, p);
+    if (++preparesSinceClear >= PREPARES_PER_CLEAR) { clearPretextCaches(); preparesSinceClear = 0; }
+    p = prepare(t, FONT, { whiteSpace: 'pre-wrap' });
+    cache.set(k, p, t.length);
   }
   return p;
 }
