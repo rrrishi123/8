@@ -314,6 +314,31 @@ func confText(c confResult, from string) string {
 
 // watchConformance runs the probes every interval, keeps the latest report for
 // GET /conformance, and inscribes a record on each state transition.
+// confPickLive — PURE: the live pane the wire probes borrow. A pane whose uuid
+// is live in more than one seat is skipped: the twin rule (twinWriteRail) judges
+// a declared write before the handler's foreign-actor rail, so a spoof claiming
+// a twinned seat is refused under the twin's name and the spoof check could not
+// tell which rail held. "" when every live pane is twinned — the spoof probe then
+// reads UNKNOWN with its reason, never a false broken.
+func confPickLive(ids []string, p2u map[string]string) string {
+	uuidOf := func(id string) string {
+		if u := p2u[canonPane(id)]; u != "" {
+			return strings.ToLower(u)
+		}
+		return strings.ToLower(p2u[id])
+	}
+	seats := map[string]int{}
+	for _, u := range p2u {
+		seats[strings.ToLower(u)]++
+	}
+	for _, id := range ids {
+		if u := uuidOf(id); u == "" || seats[u] < 2 {
+			return id
+		}
+	}
+	return ""
+}
+
 func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 	if os.Getenv("EIGHT_NO_SUMMON") == "1" {
 		return // a scratch collector must not narrate the real hub
@@ -322,10 +347,11 @@ func (c *collector) watchConformance(h http.Handler, interval time.Duration) {
 	var prev []confResult
 	lastMark := map[string]time.Time{}
 	for {
-		live := ""
-		if ps := tmuxPanes(); len(ps) > 0 {
-			live = ps[0].ID
+		var ids []string
+		for _, p := range tmuxPanes() {
+			ids = append(ids, p.ID)
 		}
+		live := confPickLive(ids, paneUUIDMap())
 		now := time.Now().UTC()
 		rep := runConformance(h, live, now)
 		rep.Checks = append(rep.Checks, confSkew(buildSHA, freshPeerBuilds(now), confTagRev))

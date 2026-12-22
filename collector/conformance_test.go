@@ -416,3 +416,49 @@ func TestTwinProbe_RequestShape(t *testing.T) {
 		t.Fatalf("twin probe shape: actor=%q path=%q remote=%q body=%s", actor, path, remote, body)
 	}
 }
+
+// THE LIVE CHAIN ORDER (main.go: ...readRail(twinWriteRail(mux))): the twin rule
+// judges every declared write BEFORE the handler's foreign-actor rail. Borrowing a
+// twinned uuid's seat for offbox-spoof-live-pane made the check read BROKEN while
+// the spoof was in fact refused (rail:twin-unproven). The prober now skips
+// twinned panes; with only twinned panes the spoof check is UNKNOWN, never broken.
+func TestConformance_SpoofProbeNeverBorrowsATwinnedPane(t *testing.T) {
+	rig := newTwinRig(t)
+	if code, _ := rig.declare("a/%1", ""); code != http.StatusOK {
+		t.Fatalf("owner declare: %d", code)
+	}
+	live := confPickLive([]string{"a/%1", "b/%2"}, paneUUIDMap())
+	if live != "" {
+		t.Fatalf("both panes are twinned, picked %q", live)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panes/send", rig.c.handlePanesSend)
+	cockpit := cockpitOrigins(nil, ":7070")
+	chain := cors(nil, cockpit, auth("", originRail(cockpit, readRail(twinWriteRail(mux)))))
+	for _, c := range runConformance(chain, live, time.Now()).Checks {
+		if c.Name == "offbox-spoof-live-pane" && c.State != "unknown" {
+			t.Errorf("spoof check with no un-twinned pane: %+v", c)
+		}
+		if c.Name == "twin-write-readonly" && c.State != "idle" && c.State != "green" {
+			t.Errorf("twin check through the live chain order: %+v", c)
+		}
+	}
+}
+
+func TestConfPickLive(t *testing.T) {
+	const u1, u2 = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"
+	p2u := map[string]string{"a/%1": u1, "b/%2": strings.ToUpper(u1), "a/%3": u2}
+	for name, c := range map[string]struct {
+		ids  []string
+		want string
+	}{
+		"skips the twinned seats":     {[]string{"a/%1", "b/%2", "a/%3"}, "a/%3"},
+		"a pane with no uuid is fine": {[]string{"a/%1", "a/%9"}, "a/%9"},
+		"all twinned = none":          {[]string{"a/%1", "b/%2"}, ""},
+		"no panes = none":             {nil, ""},
+	} {
+		if got := confPickLive(c.ids, p2u); got != c.want {
+			t.Errorf("%s: confPickLive = %q, want %q", name, got, c.want)
+		}
+	}
+}
