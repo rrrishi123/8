@@ -83,6 +83,7 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 		Inspector string `json:"inspector,omitempty"`
 		Harness   string `json:"harness,omitempty"`
 		Socket    string `json:"socket,omitempty"` // tmux_sockets.go: the server this pane lives on (multi-socket witness)
+		TwinOf    string `json:"twin_of,omitempty"` // twin_rail.go: the OWNER seat this pane is a read-only twin of (its uuid is live in that seat too); "" = owner or alone
 	}
 	c.pmu.Lock()
 	seen := make(map[string]string, len(c.panesSeen))
@@ -94,16 +95,20 @@ func (c *collector) handlePanes(w http.ResponseWriter, r *http.Request) {
 	// self-declared (#437), jsonl discovered by search — nothing inscribed.
 	pidOf := tmuxPanePids(tmuxBin()) // every server this witness probes (tmux_sockets.go)
 	uu := paneUUIDs()
+	p2u := paneUUIDMap() // twin_rail.go: which panes share a uuid, and who owns the pen
 	out := []paneView{}
 	for _, p := range tmuxPanes() {
 		uuid := uu[pidOf[p.ID]]
+		if uuid == "" {
+			uuid = p2u[p.ID]
+		}
 		name, _ := nameForUUID(uuid)
 		jsonl := jsonlForUUID(uuid)
 		harness := harnessKind(p.Cmd)
 		t := tuiOf(p.ID)
 		pf := procOf(p.ID)
 		out = append(out, paneView{p.ID, p.Loc, p.Cmd, p.Title, seen[p.ID], name, uuid, jsonl, t.State, t.SameForS, t.Resets, t.ProbedAt,
-			pf.Pid, pf.RSSMB, pf.CtxTokens, pf.CtxAt, pf.Inspector, harness, p.Socket})
+			pf.Pid, pf.RSSMB, pf.CtxTokens, pf.CtxAt, pf.Inspector, harness, p.Socket, twinOf(p.ID, uuid, p2u)})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	reply := map[string]any{"panes": out, "n": len(out), "boot": currentBoot()}

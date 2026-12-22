@@ -1540,6 +1540,15 @@ func (c *collector) handlePanesSend(w http.ResponseWriter, r *http.Request) {
 	// when a registry exists. Denied targets are REPORTED with why, not dropped.
 	// Remote targets are railed by the peer's own /panes/send against its tmux.
 	actor := actorOf(r, "")
+	// ONE WRITER PER UUID (twin_rail.go): the keyboard is the second write
+	// throat. A twin seat of a uuid may not type for it; the owner's key passes.
+	if why, owner := twinRailFor(r, "", actor); why != "" {
+		c.publish(fmt.Sprintf(`{"session":"panes","origin":"COLLECTOR","frame":{"method":"panes.refused","params":{"why":%q,"actor":%q,"owner":%q}}}`, why, actor, owner))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
+		return
+	}
 	rc := railCtx{self: callerPane(actor), cmdOf: cmdOf, explicit: explicit}
 	if multiSocket() { // rail:foreign-socket — the caller's PROVEN seat names its server (seatProven, panes_rails.go)
 		rc.sockOf = sockOf
@@ -3376,6 +3385,15 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 		agent := strings.TrimSpace(r.URL.Query().Get("agent"))
 		if actor == "" && agent == "" {
 			http.Error(w, "need ?agent=<the name the intent was declared with> (undeclared caller), or declare X-8-Actor to retract your own", http.StatusBadRequest)
+			return
+		}
+		// ONE WRITER PER UUID (twin_rail.go): retracting a mind's word is a write;
+		// a read-only twin of the uuid may not do it, the owner's key may.
+		if why, owner := twinRailFor(r, "", actor); why != "" {
+			c.publish(fmt.Sprintf(`{"session":"manifest","origin":"COLLECTOR","frame":{"method":"manifest.refused","params":{"why":%q,"actor":%q,"owner":%q}}}`, why, actor, owner))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(twinRefusal(why, owner))
 			return
 		}
 		c.tmu.Lock()

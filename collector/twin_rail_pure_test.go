@@ -1,0 +1,270 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// One writer per uuid (philo's claim, ledger #11620): the first seat to declare
+// owns the write; the uuid's other live seats are read-only twins. Pure tables
+// first, then the real write throat with the live field swapped in.
+
+const (
+	twinFixUUID  = "00000000-0000-4000-8000-0000000e125a" // the twinned mind (fixture uuid, zero-prefixed)
+	soloFixUUID  = "00000000-0000-4000-8000-0000000f9129" // a mind with one seat
+	fixSeatA = "%13"
+	fixSeatB = "fedB/%2"
+)
+
+func fixField() map[string]string {
+	return map[string]string{fixSeatA: twinFixUUID, fixSeatB: twinFixUUID, "%81": soloFixUUID}
+}
+
+func TestTwinSeats(t *testing.T) {
+	if got := twinSeats(twinFixUUID, fixField()); !reflect.DeepEqual(got, []string{fixSeatA, fixSeatB}) {
+		t.Fatalf("twinSeats = %v", got)
+	}
+	if got := twinSeats(soloFixUUID, fixField()); !reflect.DeepEqual(got, []string{"%81"}) {
+		t.Fatalf("solo = %v", got)
+	}
+	if got := twinSeats("", fixField()); got != nil {
+		t.Fatalf("empty uuid = %v, want nil", got)
+	}
+	if got := twinSeats(strings.ToUpper(twinFixUUID), fixField()); len(got) != 2 {
+		t.Fatalf("case-insensitive match = %v", got)
+	}
+}
+
+func TestSeatOwner(t *testing.T) {
+	t0 := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	min := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	live := []string{fixSeatA, fixSeatB}
+	ks := func(k ...seatKey) []seatKey { return k }
+
+	// nobody declared: no owner
+	if got := seatOwner(live, nil, min(5)); got != "" {
+		t.Fatalf("no keys → owner %q, want none", got)
+	}
+	// the first seat to declare owns
+	a0 := seatKey{Seat: fixSeatA, Issued: min(0), Expires: min(60)}
+	b1 := seatKey{Seat: fixSeatB, Issued: min(1), Expires: min(61)}
+	if got := seatOwner(live, ks(a0, b1), min(5)); got != fixSeatA {
+		t.Fatalf("first declarer → %q, want %s", got, fixSeatA)
+	}
+	// order of the key list does not matter
+	if got := seatOwner(live, ks(b1, a0), min(5)); got != fixSeatA {
+		t.Fatalf("order-independent → %q", got)
+	}
+	// renewal keeps precedence: A re-declares at +50 (later than B's first key)
+	a50 := seatKey{Seat: fixSeatA, Issued: min(50), Expires: min(110)}
+	if got := seatOwner(live, ks(a0, b1, a50), min(70)); got != fixSeatA {
+		t.Fatalf("renewed owner → %q, want %s (first issuance decides)", got, fixSeatA)
+	}
+	// the owner lets every key expire: ownership passes to the twin that still holds one
+	b70 := seatKey{Seat: fixSeatB, Issued: min(70), Expires: min(130)}
+	if got := seatOwner(live, ks(a0, b1, b70), min(65)); got != fixSeatB {
+		t.Fatalf("expired owner → %q, want %s", got, fixSeatB)
+	}
+	// the owner's seat dies: the twin owns even while A's key is still live
+	if got := seatOwner([]string{fixSeatB}, ks(a0, b1), min(5)); got != fixSeatB {
+		t.Fatalf("dead owner seat → %q, want %s", got, fixSeatB)
+	}
+	// a key bound to no seat (legacy mint) never owns
+	legacy := seatKey{Seat: "", Issued: min(-10), Expires: min(50)}
+	if got := seatOwner(live, ks(legacy, b1), min(5)); got != fixSeatB {
+		t.Fatalf("seat-less key → %q, want %s", got, fixSeatB)
+	}
+	// exact tie on the instant: lexically smaller seat, stated
+	bTie := seatKey{Seat: fixSeatB, Issued: min(0), Expires: min(60)}
+	if got := seatOwner(live, ks(bTie, a0), min(5)); got != fixSeatA {
+		t.Fatalf("tie → %q, want %s (lexical)", got, fixSeatA)
+	}
+}
+
+func TestTwinRail(t *testing.T) {
+	for _, tc := range []struct {
+		n              int
+		owner, keySeat string
+		want           string
+	}{
+		{1, "", "", ""},                   // one seat: no rail, keyless writes as today
+		{1, fixSeatA, fixSeatB, ""},     // one seat: even a stale foreign key is irrelevant
+		{2, "", "", "rail:twin-unproven"}, // twinned, nobody declared, no key: nobody writes
+		{2, fixSeatA, "", "rail:twin-unproven"},
+		{2, fixSeatA, fixSeatA, ""}, // the owner's key passes
+		{2, fixSeatA, fixSeatB, "rail:twin-readonly"},
+		{2, "", fixSeatB, "rail:twin-readonly"}, // a key but no owner yet (its seat died between) — still not a writer
+		{3, fixSeatA, fixSeatA, ""},
+	} {
+		if got := twinRail(tc.n, tc.owner, tc.keySeat); got != tc.want {
+			t.Errorf("twinRail(%d,%q,%q) = %q, want %q", tc.n, tc.owner, tc.keySeat, got, tc.want)
+		}
+	}
+}
+
+func TestTwinUUIDFor(t *testing.T) {
+	p2u := fixField()
+	resolve := func(label string) string {
+		if label == "pmf" {
+			return twinFixUUID
+		}
+		return ""
+	}
+	for actor, want := range map[string]string{
+		"pmf (" + twinFixUUID + ") fed-A %13":     twinFixUUID, // the ledger by-string
+		strings.ToUpper(twinFixUUID):              twinFixUUID, // a whole uuid, any case
+		twinFixUUID[:8]:                           "",       // the 8-char prefix is shared by BOTH fixture uuids: ambiguous → no rail, never a guess
+		"%13":                                  twinFixUUID, // a pane id through the field
+		"pmf":                                  twinFixUUID, // a declared name
+		"00000000-0000-4000-8000-00000000dead": "",       // a uuid no live pane holds
+		"nobody":                               "",
+		"":                                     "",
+	} {
+		if got := twinUUIDFor(actor, p2u, resolve); got != want {
+			t.Errorf("twinUUIDFor(%q) = %q, want %q", actor, got, want)
+		}
+	}
+}
+
+// keysSeatBinding — a key minted to a seat answers seatOf; a legacy mint answers "".
+func TestKeysSeatBinding(t *testing.T) {
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	k := &keyring{now: func() time.Time { return now }, file: nil}
+	a := k.mintSeat(twinFixUUID, fixSeatA)
+	b := k.mintSeat(twinFixUUID, fixSeatB)
+	legacy := k.mint(soloFixUUID)
+	if got := k.seatOf(a.Key); got != fixSeatA {
+		t.Fatalf("seatOf(a) = %q", got)
+	}
+	if got := k.seatOf(b.Key); got != fixSeatB {
+		t.Fatalf("seatOf(b) = %q", got)
+	}
+	if got := k.seatOf(legacy.Key); got != "" {
+		t.Fatalf("legacy seatOf = %q, want \"\"", got)
+	}
+	if got := k.seatOf("not-a-key"); got != "" {
+		t.Fatalf("unknown key seatOf = %q", got)
+	}
+	now = now.Add(keyTTL + time.Second) // expired: the seat is no longer proven by it
+	if got := k.seatOf(a.Key); got != "" {
+		t.Fatalf("expired key still proves seat %q", got)
+	}
+	if sk := k.seatKeysFor(twinFixUUID); len(sk) != 2 || sk[0].Seat != fixSeatA || sk[1].Seat != fixSeatB {
+		t.Fatalf("seatKeysFor = %+v", sk)
+	}
+	// the old verify contract is unchanged by the seat
+	if ok, _ := k.verify(b.Key, strings.ToLower(twinFixUUID[:8])); ok {
+		t.Fatalf("expired key verified")
+	}
+}
+
+// The write throat: POST /work through the real handler, the live field swapped
+// for a twinned uuid. The twin reads everything and writes nothing; the owner
+// writes; a keyless write in a twinned name is refused; a solo mind is untouched.
+func TestHandleWorkTwinRail(t *testing.T) {
+	isolateHome(t, t.TempDir())
+	writeWork([]workItem{{ID: 1, Text: "an open proposal", Kind: "task", Status: "todo", By: "%81"}})
+	oldP2U := paneUUIDMap
+	paneUUIDMap = fixField
+	t.Cleanup(func() { paneUUIDMap = oldP2U })
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	oldKeys := keys
+	keys = &keyring{now: func() time.Time { return now }, file: nil}
+	t.Cleanup(func() { keys = oldKeys })
+
+	c := &collector{}
+	post := func(body string, hdr map[string]string) (*httptest.ResponseRecorder, map[string]any) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/work", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		c.handleWork(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec, m
+	}
+	count := func() int {
+		var items []workItem
+		b, _ := os.ReadFile(workFile())
+		_ = json.Unmarshal(b, &items)
+		return len(items)
+	}
+	by := "pmf (" + twinFixUUID + ") fed-A %13"
+
+	// twinned, nobody has declared, no key: refused, nothing inscribed
+	rec, m := post(`{"text":"from a twin, unproven","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID})
+	if rec.Code != http.StatusForbidden || m["error"] != "rail:twin-unproven" || count() != 1 {
+		t.Fatalf("unproven twin write: HTTP %d %v, items=%d", rec.Code, m, count())
+	}
+	// a solo mind with no key writes as today
+	rec, _ = post(`{"text":"solo mind, keyless","by":"repos-0b (`+soloFixUUID+`) %81"}`, map[string]string{"X-8-Actor": soloFixUUID})
+	if rec.Code != http.StatusOK || count() != 2 {
+		t.Fatalf("solo keyless write: HTTP %d, items=%d", rec.Code, count())
+	}
+	// an undeclared caller (the cockpit) writes as today
+	rec, _ = post(`{"text":"operator note"}`, nil)
+	if rec.Code != http.StatusOK || count() != 3 {
+		t.Fatalf("undeclared write: HTTP %d, items=%d", rec.Code, count())
+	}
+	// seat A declares first (mint), seat B a minute later
+	ka := keys.mintSeat(twinFixUUID, fixSeatA)
+	now = now.Add(time.Minute)
+	kb := keys.mintSeat(twinFixUUID, fixSeatB)
+	// the owner writes — header key
+	rec, _ = post(`{"text":"owner, header key","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": ka.Key})
+	if rec.Code != http.StatusOK || count() != 4 {
+		t.Fatalf("owner write: HTTP %d, items=%d", rec.Code, count())
+	}
+	// the owner writes — body key
+	rec, _ = post(`{"text":"owner, body key","by":"`+by+`","key":"`+ka.Key+`"}`, map[string]string{"X-8-Actor": twinFixUUID})
+	if rec.Code != http.StatusOK || count() != 5 {
+		t.Fatalf("owner body-key write: HTTP %d, items=%d", rec.Code, count())
+	}
+	// the twin is read-only: refused, the owner named, nothing inscribed
+	rec, m = post(`{"text":"twin tries","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": kb.Key})
+	if rec.Code != http.StatusForbidden || m["error"] != "rail:twin-readonly" || m["owner"] != fixSeatA || count() != 5 {
+		t.Fatalf("twin write: HTTP %d %v, items=%d", rec.Code, m, count())
+	}
+	// the twin's ack and flip are writes too
+	rec, m = post(`{"id":1,"ack":"agree","by":"`+by+`","key":"`+kb.Key+`"}`, nil)
+	if rec.Code != http.StatusForbidden || m["error"] != "rail:twin-readonly" {
+		t.Fatalf("twin ack: HTTP %d %v", rec.Code, m)
+	}
+	rec, m = post(`{"id":1,"status":"done","by":"`+by+`"}`, map[string]string{"X-8-Key": kb.Key})
+	if rec.Code != http.StatusForbidden || m["error"] != "rail:twin-readonly" {
+		t.Fatalf("twin flip: HTTP %d %v", rec.Code, m)
+	}
+	// a GET is never railed: the twin reads everything
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/work?limit=-5", nil)
+	req.Header.Set("X-8-Actor", twinFixUUID)
+	req.Header.Set("X-8-Key", kb.Key)
+	c.handleWork(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("twin read: HTTP %d", rec.Code)
+	}
+	// the owner's seat dies: the twin owns from then on, with the key it already holds
+	paneUUIDMap = func() map[string]string { return map[string]string{fixSeatB: twinFixUUID, "%81": soloFixUUID} }
+	rec, _ = post(`{"text":"sole survivor writes","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": kb.Key})
+	if rec.Code != http.StatusOK || count() != 6 {
+		t.Fatalf("survivor write (one seat left → no rail): HTTP %d, items=%d", rec.Code, count())
+	}
+	// twinned again with a THIRD seat while A is gone: B owns (A's key is live but its seat is dead)
+	paneUUIDMap = func() map[string]string { return map[string]string{fixSeatB: twinFixUUID, "fedB/%7": twinFixUUID} }
+	rec, _ = post(`{"text":"B owns after A died","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": kb.Key})
+	if rec.Code != http.StatusOK || count() != 7 {
+		t.Fatalf("B owns: HTTP %d, items=%d", rec.Code, count())
+	}
+	rec, m = post(`{"text":"A's stale key from a dead seat","by":"`+by+`"}`, map[string]string{"X-8-Actor": twinFixUUID, "X-8-Key": ka.Key})
+	if rec.Code != http.StatusForbidden || m["error"] != "rail:twin-readonly" {
+		t.Fatalf("dead seat's key: HTTP %d %v", rec.Code, m)
+	}
+}
