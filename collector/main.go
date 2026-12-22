@@ -4986,17 +4986,21 @@ func cors(allow, cockpit map[string]bool, h http.Handler) http.Handler {
 		// preflight, an action path, or any other read is reflected for a
 		// cockpit origin only (higgs #11126 (1): /tmuxpane etc. are
 		// confidential; sibling-1 #11127: GET action paths are keyboards).
+		// The PUBLIC read set is "*" whatever the allowlist says: those seven
+		// reads are public by definition (fleet.html on another host polls
+		// them), and an operator naming a second cockpit must not silently
+		// drop this host from every other host's fleet view (higgs #11528;
+		// until v0.0.5.1 any allowlist turned "*" off). Everything else is
+		// reflected for a cockpit origin only — and `cockpit` already carries
+		// the allowlist (origin_rail.go cockpitOrigins adds it to the defaults),
+		// so `allow` is not consulted here; it stays in the signature for the
+		// call shape.
 		wantsWrite := r.Method == http.MethodOptions && writeMethod(r.Header.Get("Access-Control-Request-Method"))
 		openRead := !wantsWrite && !actionPaths[r.URL.Path] && publicReadPaths[r.URL.Path]
 		switch {
-		case len(allow) == 0 && openRead:
+		case openRead:
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		case len(allow) == 0:
-			if origin != "" && cockpit[origin] {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Add("Vary", "Origin")
-			}
-		case origin != "" && allow[origin]:
+		case origin != "" && cockpit[origin]:
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 		}

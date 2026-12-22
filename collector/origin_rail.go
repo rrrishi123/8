@@ -42,19 +42,22 @@ func listenPort(listen string) string {
 
 // cockpitOrigins — PURE: the browser origins allowed to WRITE to this hub.
 func cockpitOrigins(allow map[string]bool, listen string) map[string]bool {
+	// The defaults are ALWAYS the cockpit: localhost/127.0.0.1 on :8088 (the
+	// served web) and on the hub's own listen port (its UI). An allowlist
+	// (-origins / EIGHT_ORIGINS) ADDS to them — it names a second cockpit, it
+	// does not unseat the first. Until v0.0.5.1 a non-empty allowlist REPLACED
+	// the defaults, so EIGHT_ORIGINS=http://localhost:8090 (set for a preview
+	// build) blinded the real cockpit on :8088 (higgs #11528).
 	out := map[string]bool{}
-	for o := range allow {
-		out[o] = true
-	}
-	if len(out) > 0 {
-		return out
-	}
 	port := listenPort(listen)
 	for _, h := range []string{"localhost", "127.0.0.1"} {
 		out["http://"+h+":8088"] = true
 		if port != "" {
 			out["http://"+h+":"+port] = true
 		}
+	}
+	for o := range allow {
+		out[o] = true
 	}
 	return out
 }

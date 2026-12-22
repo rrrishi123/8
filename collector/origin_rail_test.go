@@ -25,10 +25,19 @@ func TestCockpitOriginsDefaultsAndAllowlist(t *testing.T) {
 	if !cockpitOrigins(map[string]bool{}, "127.0.0.1:7071")["http://127.0.0.1:7071"] {
 		t.Fatalf("listen port not carried")
 	}
-	// an explicit allowlist is exactly the set — no implicit extras
+	// an explicit allowlist ADDS to the defaults (v0.0.5.1, higgs #11528): a
+	// second cockpit is named, the first is not unseated
 	a := cockpitOrigins(map[string]bool{"https://cockpit.example": true}, ":7070")
-	if len(a) != 1 || !a["https://cockpit.example"] {
-		t.Fatalf("allowlist not exact: %v", a)
+	if !a["https://cockpit.example"] {
+		t.Fatalf("allowlisted origin missing: %v", a)
+	}
+	for _, o := range []string{"http://localhost:8088", "http://127.0.0.1:8088", "http://localhost:7070", "http://127.0.0.1:7070"} {
+		if !a[o] {
+			t.Fatalf("an allowlist must not drop the default %s: %v", o, a)
+		}
+	}
+	if len(a) != 5 {
+		t.Fatalf("allowlist + defaults = 5 origins, got %d: %v", len(a), a)
 	}
 }
 
@@ -149,18 +158,34 @@ func TestCorsScopesWritePreflightKeepsReadsOpen(t *testing.T) {
 	if got := preflight("https://evil.example", "GET"); got != "" {
 		t.Fatalf("non-public read preflight reflected a stranger: %q", got)
 	}
-	// with an explicit allowlist, nothing is "*" — the pre-existing scoped mode
-	strict := httptest.NewServer(cors(map[string]bool{"https://cockpit.example": true}, cockpitOrigins(map[string]bool{"https://cockpit.example": true}, ":7070"), inner))
+	// with an explicit allowlist (v0.0.5.1, higgs #11528): the PUBLIC read set
+	// is STILL "*" (fleet.html on another host keeps reading this hub), a
+	// stranger still gets nothing on a confidential read, and BOTH the listed
+	// origin and the default cockpit are reflected
+	allow := map[string]bool{"https://cockpit.example": true}
+	strict := httptest.NewServer(cors(allow, cockpitOrigins(allow, ":7070"), inner))
 	defer strict.Close()
-	req2, _ := http.NewRequest(http.MethodGet, strict.URL+"/social", nil)
-	req2.Header.Set("Origin", "https://dash.example")
-	resp2, err := strict.Client().Do(req2)
-	if err != nil {
-		t.Fatal(err)
+	sget := func(path, origin string) string {
+		req, _ := http.NewRequest(http.MethodGet, strict.URL+path, nil)
+		req.Header.Set("Origin", origin)
+		resp, err := strict.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Access-Control-Allow-Origin")
 	}
-	resp2.Body.Close()
-	if resp2.Header.Get("Access-Control-Allow-Origin") != "" {
-		t.Fatalf("allowlisted mode reflected a stranger: %q", resp2.Header.Get("Access-Control-Allow-Origin"))
+	if got := sget("/health", "https://dash.example"); got != "*" {
+		t.Fatalf("allowlisted mode must keep the public read open: %q", got)
+	}
+	if got := sget("/tmuxpane", "https://dash.example"); got != "" {
+		t.Fatalf("allowlisted mode reflected a stranger on a confidential read: %q", got)
+	}
+	if got := sget("/tmuxpane", "https://cockpit.example"); got != "https://cockpit.example" {
+		t.Fatalf("listed origin not reflected: %q", got)
+	}
+	if got := sget("/tmuxpane", "http://localhost:8088"); got != "http://localhost:8088" {
+		t.Fatalf("the default cockpit must survive an allowlist: %q", got)
 	}
 }
 
@@ -217,8 +242,8 @@ func TestOriginRailLocalhostOtherPortIsForeignUnlessListed(t *testing.T) {
 	if originForeign("http://localhost:5173", listed) {
 		t.Fatalf("a listed origin must be the cockpit")
 	}
-	if !originForeign("http://localhost:8088", listed) {
-		t.Fatalf("an explicit allowlist replaces the defaults, it does not extend them")
+	if originForeign("http://localhost:8088", listed) {
+		t.Fatalf("an allowlist extends the defaults: :8088 stays the cockpit (v0.0.5.1, higgs #11528)")
 	}
 }
 
