@@ -124,3 +124,15 @@ export function __resetWorkStoreForTests(): void {
   timer = null;
   inflight = null;
 }
+
+// HOT-UPDATE HYGIENE (ledger #11594): the poller and its subscribers live at
+// module scope; under the dev server a hot update would leave the OLD instance's
+// loop running beside the new one. Stop ours first. No-op in production.
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (timer != null) window.clearTimeout(timer);
+    timer = null;
+    subs.clear();
+    try { document.removeEventListener('visibilitychange', onVis); } catch { /* not in a document */ }
+  });
+}
