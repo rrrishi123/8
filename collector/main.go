@@ -2246,6 +2246,11 @@ type pendAttr struct {
 	Agent string
 	Why   string
 	At    time.Time
+	// Actor — the X-8-Actor the declaration arrived under ("" when undeclared:
+	// the operator at the cockpit). The retract door keys on it (ledger
+	// #11509/#11510): a declared caller retracts only intents declared under
+	// its own actor; the query-string name is for the undeclared loopback hand.
+	Actor string
 }
 
 // pendIntentTTL — how long a declared open-intent waits for its tab. An intent
@@ -2275,6 +2280,28 @@ func retractPend(pend []pendAttr, agent string) ([]pendAttr, int) {
 	n := 0
 	for _, p := range pend {
 		if p.Agent == agent {
+			n++
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, n
+}
+
+// retractPendBy — PURE: the retract rule at the door. A DECLARED caller
+// (actor != "") drops only the intents that were declared under that same
+// actor — the name in the query is not consulted, so no mind can retract
+// another's word by naming it. An UNDECLARED caller (the operator on loopback;
+// off-box undeclared callers are refused before this by rail:off-box-keyboard)
+// retracts by the declared name, as before.
+func retractPendBy(pend []pendAttr, actor, agent string) ([]pendAttr, int) {
+	if actor == "" {
+		return retractPend(pend, agent)
+	}
+	out := pend[:0:0]
+	n := 0
+	for _, p := range pend {
+		if p.Actor == actor {
 			n++
 			continue
 		}
@@ -3329,25 +3356,35 @@ func (c *collector) handleManifest(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "pending intent capacity reached", http.StatusTooManyRequests)
 			return
 		}
-		c.pendOpen = append(c.pendOpen, pendAttr{Agent: p.Agent, Why: p.Why, At: time.Now()})
+		c.pendOpen = append(c.pendOpen, pendAttr{Agent: p.Agent, Why: p.Why, At: time.Now(), Actor: actorOf(r, "")})
 		c.tmu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "note": "next-born tab -> " + p.Agent, "expires_in_s": int(pendIntentTTL.Seconds())})
 		return
 	}
-	if r.Method == http.MethodDelete { // DELETE /manifest?agent=<name>: retract that agent's pending intents (it stood down)
+	if r.Method == http.MethodDelete { // DELETE /manifest: retract pending intents (the declarer stood down)
+		// rail:off-box-keyboard (ledger #11509/#11510): on a tokenless hub a tailnet
+		// stranger could otherwise retract any mind's word by naming it. Same rule as
+		// the ledger keyboard and the read rail; with a token, auth() has judged already.
+		if offBoxKeyboard(r) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]any{"error": "rail:off-box-keyboard", "why": "this hub runs without a token: a pending intent is retracted from loopback or by its declared actor"})
+			return
+		}
+		actor := actorOf(r, "")
 		agent := strings.TrimSpace(r.URL.Query().Get("agent"))
-		if agent == "" {
-			http.Error(w, "need ?agent=<the name the intent was declared with>", http.StatusBadRequest)
+		if actor == "" && agent == "" {
+			http.Error(w, "need ?agent=<the name the intent was declared with> (undeclared caller), or declare X-8-Actor to retract your own", http.StatusBadRequest)
 			return
 		}
 		c.tmu.Lock()
 		var n int
-		c.pendOpen, n = retractPend(prunePend(c.pendOpen, time.Now()), agent)
+		c.pendOpen, n = retractPendBy(prunePend(c.pendOpen, time.Now()), actor, agent)
 		left := len(c.pendOpen)
 		c.tmu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "retracted": n, "pending": left})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "retracted": n, "pending": left, "keyed_on": map[bool]string{true: "actor", false: "agent"}[actor != ""]})
 		return
 	}
 	c.tmu.Lock()
